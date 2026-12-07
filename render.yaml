@@ -17,6 +17,8 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
       - key: FRONTEND_ORIGIN
         sync: false
       - key: MODEL_PATH
@@ -32,7 +34,7 @@ services:
       - key: RISK_HIGH_THRESHOLD
         value: "80"
       - key: SEED_DEMO_DATA
-        value: "true"
+        value: "false"
 
   # Frontend: React + Vite on Render Static Sites
   - type: web
