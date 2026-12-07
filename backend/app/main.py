@@ -60,6 +60,17 @@ async def safe_exception_handler(_request: Request, exc: Exception) -> JSONRespo
     )
 
 
+@app.get("/", tags=["Health"])
+def root_info():
+    """Friendly root endpoint pointing to API health and documentation."""
+    return {
+        "service": settings.APP_NAME,
+        "status": "running",
+        "health": f"{settings.API_V1_PREFIX}/health",
+        "docs": "/docs",
+    }
+
+
 @app.get(f"{settings.API_V1_PREFIX}/health", tags=["Health"])
 def health_check():
     """Health check endpoint verifying API, DB dialect, and ML artifact status."""
