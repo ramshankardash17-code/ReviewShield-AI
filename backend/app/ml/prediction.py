@@ -180,16 +180,26 @@ class ModelPredictor:
             reviewer_behaviour=reviewer_behaviour,
         )
 
-        # Combine calibrated ML probability (base 0-100) with bounded behavioural/duplicate boost
-        sim_boost = 15.0 if similarity_matches else 0.0
+        # Combine calibrated ML probability with observable similarity, behavioural, and linguistic indicators
+        sim_boost = 22.0 if similarity_matches else 0.0
         behav_boost = 0.0
         if reviewer_behaviour and reviewer_behaviour.get("history_available"):
             if (reviewer_behaviour.get("review_frequency_per_day") or 0.0) >= 3.0:
-                behav_boost += 8.0
-            if int(reviewer_behaviour.get("duplicate_review_count", 0)) > 0:
                 behav_boost += 10.0
+            if int(reviewer_behaviour.get("duplicate_review_count", 0)) > 0:
+                behav_boost += 12.0
 
-        risk_score = round(min(100.0, max(0.0, prob_suspicious * 85.0 + sim_boost + behav_boost)), 1)
+        # Non-similarity deterministic linguistic indicators (e.g., promo templates, caps bursts)
+        ling_impact = sum(
+            float(f.get("impact", 0.0))
+            for f in indicators.get("risk_increasing", [])
+            if "similarity" not in f.get("factor", "").lower()
+        )
+        ling_boost = min(40.0, ling_impact * 65.0)
+
+        ml_component = prob_suspicious * 75.0
+        composite = ml_component + sim_boost + behav_boost + ling_boost
+        risk_score = round(min(100.0, max(0.0, composite)), 1)
         prediction_label = "Suspicious" if risk_score >= settings.RISK_MODERATE_THRESHOLD or prob_suspicious >= 0.55 else "Likely Genuine"
 
         dist_from_boundary = abs(prob_suspicious - 0.5)

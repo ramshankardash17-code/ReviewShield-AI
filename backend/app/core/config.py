@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     FRONTEND_ORIGIN: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
 
     MODEL_PATH: str = str(ROOT_DIR / "ml_artifacts")
     MAX_UPLOAD_SIZE_MB: int = 10

@@ -153,35 +153,46 @@ def _build_workflow(db: Session):
             default=str,
         )[:12000]
 
-        try:
-            llm = ChatGroq(
-                api_key=settings.GROQ_API_KEY.strip(),
-                model=settings.GROQ_MODEL,
-                temperature=0.1,
-                max_tokens=700,
-                timeout=20,
-            )
-            resp = llm.invoke(
-                [
-                    SystemMessage(content=system_prompt),
-                    HumanMessage(
-                        content=f"User Question: {state['question']}\n\nGrounded Database Evidence:\n{context_blob}"
-                    ),
-                ]
-            )
-            content = resp.content if isinstance(resp.content, str) else str(resp.content)
-            return {
-                "answer": content.strip(),
-                "llm_used": True,
-                "fallback_reason": None,
-            }
-        except Exception as exc:
-            logger.warning("Groq API unavailable or rate-limited (%s); using deterministic fallback.", exc)
-            return {
-                "answer": _deterministic_answer(state["question"], state["context"], state["focused_review"]),
-                "llm_used": False,
-                "fallback_reason": f"Groq API unavailable ({type(exc).__name__}). Returned deterministic evidence-based analysis.",
-            }
+        candidate_models = [settings.GROQ_MODEL] + [
+            m for m in ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b")
+            if m != settings.GROQ_MODEL
+        ]
+        last_exc: Optional[Exception] = None
+        for model_id in candidate_models:
+            try:
+                llm = ChatGroq(
+                    api_key=settings.GROQ_API_KEY.strip(),
+                    model=model_id,
+                    temperature=0.1,
+                    max_tokens=700,
+                    timeout=20,
+                )
+                resp = llm.invoke(
+                    [
+                        SystemMessage(content=system_prompt),
+                        HumanMessage(
+                            content=f"User Question: {state['question']}\n\nGrounded Database Evidence:\n{context_blob}"
+                        ),
+                    ]
+                )
+                content = resp.content if isinstance(resp.content, str) else str(resp.content)
+                return {
+                    "answer": content.strip(),
+                    "llm_used": True,
+                    "fallback_reason": None,
+                }
+            except Exception as exc:
+                last_exc = exc
+                if "model_not_found" in str(exc) or "NotFoundError" in type(exc).__name__:
+                    continue
+                break
+
+        logger.warning("Groq API unavailable or rate-limited (%s); using deterministic fallback.", last_exc)
+        return {
+            "answer": _deterministic_answer(state["question"], state["context"], state["focused_review"]),
+            "llm_used": False,
+            "fallback_reason": f"Groq API unavailable ({type(last_exc).__name__ if last_exc else 'Error'}). Returned deterministic evidence-based analysis.",
+        }
 
     graph = StateGraph(AssistantState)
     graph.add_node("retrieve_records", retrieve_records)
