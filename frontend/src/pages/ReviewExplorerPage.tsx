@@ -17,27 +17,25 @@ interface ExplorerResponse {
 export default function ReviewExplorerPage() {
   const [search, setSearch] = useState('')
   const [prediction, setPrediction] = useState('')
+  const [originalLabel, setOriginalLabel] = useState('')
   const [sentiment, setSentiment] = useState('')
   const [riskMin, setRiskMin] = useState('')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [sortBy, setSortBy] = useState('review_date')
+  const [sortBy, setSortBy] = useState('risk_score')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [page, setPage] = useState(1)
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null)
 
   const queryParams: Record<string, string | number> = {
     page,
-    page_size: 12,
+    page_size: 15,
     sort_by: sortBy,
     sort_dir: sortDir
   }
   if (search) queryParams.search = search
   if (prediction) queryParams.prediction = prediction
+  if (originalLabel) queryParams.original_label = originalLabel
   if (sentiment) queryParams.sentiment = sentiment
   if (riskMin) queryParams.risk_min = Number(riskMin)
-  if (dateFrom) queryParams.date_from = dateFrom
-  if (dateTo) queryParams.date_to = dateTo
 
   const { data, isLoading, refetch } = useQuery<ExplorerResponse>({
     queryKey: ['reviews-explorer', queryParams],
@@ -56,10 +54,9 @@ export default function ReviewExplorerPage() {
     const p = new URLSearchParams()
     if (search) p.set('search', search)
     if (prediction) p.set('prediction', prediction)
+    if (originalLabel) p.set('original_label', originalLabel)
     if (sentiment) p.set('sentiment', sentiment)
     if (riskMin) p.set('risk_min', riskMin)
-    if (dateFrom) p.set('date_from', dateFrom)
-    if (dateTo) p.set('date_to', dateTo)
     return `${API_BASE_URL}/reviews/export?${p.toString()}`
   })()
 
@@ -69,12 +66,12 @@ export default function ReviewExplorerPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Review Explorer</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Search, filter, inspect LIME explanations, and export scored reviews.
+            SQL-paginated explorer across {data?.total.toLocaleString() ?? '0'} stored reviews with original labels and model predictions.
           </p>
         </div>
         <a href={exportUrl} className="sa-btn-secondary text-xs w-fit">
           <Download className="h-3.5 w-3.5" />
-          Export Filtered CSV
+          Export Filtered CSV (Top 5,000)
         </a>
       </div>
 
@@ -93,6 +90,18 @@ export default function ReviewExplorerPage() {
             className="sa-input pl-9 text-xs"
           />
         </div>
+        <select
+          value={originalLabel}
+          onChange={(e) => {
+            setOriginalLabel(e.target.value)
+            setPage(1)
+          }}
+          className="sa-input text-xs"
+        >
+          <option value="">All Original Labels</option>
+          <option value="CG">CG (Computer-Generated)</option>
+          <option value="OR">OR (Original)</option>
+        </select>
         <select
           value={prediction}
           onChange={(e) => {
@@ -131,28 +140,6 @@ export default function ReviewExplorerPage() {
           <option value="60">Risk ≥ 60 (High+)</option>
           <option value="80">Risk ≥ 80 (Very High)</option>
         </select>
-        <div className="flex gap-1.5">
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => {
-              setDateFrom(e.target.value)
-              setPage(1)
-            }}
-            className="sa-input text-xs px-2"
-            title="From date"
-          />
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => {
-              setDateTo(e.target.value)
-              setPage(1)
-            }}
-            className="sa-input text-xs px-2"
-            title="To date"
-          />
-        </div>
       </div>
 
       {/* Table */}
@@ -162,40 +149,41 @@ export default function ReviewExplorerPage() {
             <thead className="bg-slate-50 dark:bg-obsidian-850 text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="px-4 py-3">Review ID</th>
-                <th className="px-4 py-3">Reviewer</th>
-                <th className="px-4 py-3">Product</th>
+                <th className="px-4 py-3">Category</th>
+                <th className="px-4 py-3">Review Text</th>
                 <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('rating')}>
                   <span className="inline-flex items-center gap-1">Rating <ArrowUpDown className="h-3 w-3" /></span>
                 </th>
+                <th className="px-4 py-3">Original</th>
+                <th className="px-4 py-3">Prediction</th>
                 <th className="px-4 py-3">Sentiment</th>
                 <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('risk_score')}>
                   <span className="inline-flex items-center gap-1">Risk <ArrowUpDown className="h-3 w-3" /></span>
                 </th>
-                <th className="px-4 py-3">Prediction</th>
-                <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('review_date')}>
-                  <span className="inline-flex items-center gap-1">Date <ArrowUpDown className="h-3 w-3" /></span>
-                </th>
-                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3 text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 text-xs">
               {isLoading ? (
-                <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">Loading reviews...</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-500">Loading reviews...</td></tr>
               ) : (data?.items || []).length === 0 ? (
-                <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">No reviews match filters.</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-500">No reviews match filters.</td></tr>
               ) : (
                 data?.items.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-obsidian-850/60">
-                    <td className="px-4 py-3 font-mono font-medium whitespace-nowrap">{r.external_review_id}</td>
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-500 dark:text-slate-400">{r.reviewer_id || '—'}</td>
-                    <td className="px-4 py-3 max-w-[160px] truncate">{r.product_name}</td>
+                    <td className="px-4 py-3 font-mono font-medium whitespace-nowrap">
+                      {r.external_review_id}
+                      {r.is_duplicate && (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">DUP</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">{r.category}</td>
+                    <td className="px-4 py-3 max-w-xs truncate text-slate-500 dark:text-slate-300">{r.review_text}</td>
                     <td className="px-4 py-3 whitespace-nowrap">{r.rating.toFixed(1)} ★</td>
+                    <td className="px-4 py-3 whitespace-nowrap font-mono">{r.original_label || '—'}</td>
+                    <td className="px-4 py-3 whitespace-nowrap"><PredictionBadge prediction={r.prediction} /></td>
                     <td className="px-4 py-3 whitespace-nowrap"><SentimentBadge sentiment={r.sentiment} /></td>
                     <td className="px-4 py-3 whitespace-nowrap"><RiskScoreBadge score={r.risk_score} /></td>
-                    <td className="px-4 py-3 whitespace-nowrap"><PredictionBadge prediction={r.prediction} /></td>
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-500">{r.review_date.slice(0, 10)}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">{r.investigation_status || 'Unassigned'}</td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <button type="button" onClick={() => setSelectedReviewId(r.id)} className="sa-btn-secondary py-1 px-2 text-xs">
                         <Eye className="h-3.5 w-3.5" />
@@ -209,11 +197,10 @@ export default function ReviewExplorerPage() {
           </table>
         </div>
 
-        {/* Pagination */}
         {data && (
           <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
             <span>
-              Showing {data.items.length} of {data.total} reviews (Page {data.page} of {data.total_pages})
+              Showing {data.items.length} of {data.total.toLocaleString()} reviews (Page {data.page.toLocaleString()} of {data.total_pages.toLocaleString()})
             </span>
             <div className="flex gap-2">
               <button

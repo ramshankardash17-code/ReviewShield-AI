@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { GitFork, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react'
+import { GitFork, Info, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react'
 import { api } from '../services/api'
 import { NetworkData } from '../types'
 
@@ -15,9 +15,8 @@ export default function NetworkGraphPage() {
     queryFn: async () => (await api.get('/network', { params: { limit, min_similarity: minSim } })).data
   })
 
-  // Compute deterministic tiered layout: Reviewers (left), Reviews (center), Products (right)
   const positioned = useMemo(() => {
-    if (!data) return { nodes: [], posMap: new Map<string, { x: number; y: number }>() }
+    if (!data || !data.available) return { nodes: [], posMap: new Map<string, { x: number; y: number }>() }
     const reviewers = data.nodes.filter((n) => n.node_type === 'reviewer')
     const reviews = data.nodes.filter((n) => n.node_type === 'review')
     const products = data.nodes.filter((n) => n.node_type === 'product')
@@ -37,6 +36,42 @@ export default function NetworkGraphPage() {
     placeColumn(products, 770, 22)
     return { nodes: data.nodes, posMap }
   }, [data])
+
+  if (data && !data.available) {
+    return (
+      <div className="space-y-6 max-w-3xl">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Network & Graph Analysis</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            NetworkX reviewer-review-product relationship graph.
+          </p>
+        </div>
+        <div className="sa-card p-8 space-y-4">
+          <div className="flex items-start gap-3">
+            <Info className="h-6 w-6 text-blue-500 shrink-0 mt-0.5" />
+            <div className="space-y-2">
+              <h2 className="text-base font-semibold">Network Graph Unavailable for Current Dataset</h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {data.reason}
+              </p>
+              <div className="pt-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                  Required Columns to Construct Relationship Graphs
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {data.required_columns.map((col) => (
+                    <code key={col} className="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-obsidian-850 border border-slate-200 dark:border-slate-700">
+                      {col}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const selectedNode = data?.nodes.find((n) => n.id === selectedNodeId) || null
   const connectedEdges = (data?.edges || []).filter(
@@ -73,7 +108,6 @@ export default function NetworkGraphPage() {
         </div>
       </div>
 
-      {/* Metrics Row */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
         <MetricBox label="Graph Nodes" value={data?.metrics.node_count ?? 0} />
         <MetricBox label="Graph Edges" value={data?.metrics.edge_count ?? 0} />
@@ -83,7 +117,6 @@ export default function NetworkGraphPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Interactive SVG Graph Canvas */}
         <div className="sa-card p-4 lg:col-span-8 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <div className="flex items-center gap-4">
@@ -107,7 +140,6 @@ export default function NetworkGraphPage() {
                 height={Math.max(520, (positioned.nodes.length * 14)) * zoom}
                 viewBox={`0 0 900 ${Math.max(520, positioned.nodes.length * 14)}`}
               >
-                {/* Edges */}
                 {data?.edges.map((edge, idx) => {
                   const p1 = positioned.posMap.get(edge.source)
                   const p2 = positioned.posMap.get(edge.target)
@@ -129,7 +161,6 @@ export default function NetworkGraphPage() {
                   )
                 })}
 
-                {/* Nodes */}
                 {positioned.nodes.map((node) => {
                   const pos = positioned.posMap.get(node.id)
                   if (!pos) return null
@@ -143,19 +174,8 @@ export default function NetworkGraphPage() {
                       : '#3B82F6'
                   const isSel = selectedNodeId === node.id
                   return (
-                    <g
-                      key={node.id}
-                      onClick={() => setSelectedNodeId(node.id)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <circle
-                        cx={pos.x}
-                        cy={pos.y}
-                        r={isSel ? 10 : 7}
-                        fill={fill}
-                        stroke={isSel ? '#FFFFFF' : '#0F172A'}
-                        strokeWidth={isSel ? 2.5 : 1.5}
-                      />
+                    <g key={node.id} onClick={() => setSelectedNodeId(node.id)} style={{ cursor: 'pointer' }}>
+                      <circle cx={pos.x} cy={pos.y} r={isSel ? 10 : 7} fill={fill} stroke={isSel ? '#FFFFFF' : '#0F172A'} strokeWidth={isSel ? 2.5 : 1.5} />
                       <text x={pos.x + 11} y={pos.y + 4} fontSize="10" fill="#CBD5E1">
                         {node.label.slice(0, 22)}
                       </text>
@@ -167,7 +187,6 @@ export default function NetworkGraphPage() {
           </div>
         </div>
 
-        {/* Inspector & Top Centrality */}
         <div className="lg:col-span-4 space-y-5">
           <div className="sa-card p-4 space-y-3">
             <h2 className="text-sm font-semibold flex items-center gap-2">

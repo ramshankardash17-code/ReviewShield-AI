@@ -5,15 +5,24 @@ import { api, formatApiError } from '../services/api'
 import { ReviewDetail } from '../types'
 import { PredictionBadge, RiskGauge, SentimentBadge } from '../components/reviews/RiskBadges'
 
+const DATASET_CATEGORIES = [
+  'Home_and_Kitchen_5',
+  'Electronics_5',
+  'Kindle_Store_5',
+  'Books_5',
+  'Pet_Supplies_5',
+  'Sports_and_Outdoors_5',
+  'Tools_and_Home_Improvement_5',
+  'Clothing_Shoes_and_Jewelry_5',
+  'Toys_and_Games_5',
+  'Movies_and_TV_5'
+]
+
 export default function ReviewAnalysisPage() {
   const [form, setForm] = useState({
     review_text: '',
-    product_id: 'PROD-AUDIO-101',
-    product_name: 'AeroSound Pro ANC Headphones',
-    category: 'Electronics',
-    reviewer_id: 'REV-ANALYST-TEST',
+    product_category: 'Home_and_Kitchen_5',
     rating: 5,
-    verified_purchase: false,
     save_to_db: true
   })
   const [result, setResult] = useState<ReviewDetail | null>(null)
@@ -67,7 +76,7 @@ export default function ReviewAnalysisPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Individual Review Analysis</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-          Score a review with the trained ML classifier, VADER sentiment, similarity lookup, and LIME explainability.
+          Score a review using review text, rating, and product category with the trained ML classifier, VADER sentiment, and LIME.
         </p>
       </div>
 
@@ -100,47 +109,19 @@ export default function ReviewAnalysisPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Product ID *</label>
-              <input
-                type="text"
-                required
-                value={form.product_id}
-                onChange={(e) => setForm({ ...form, product_id: e.target.value })}
+              <label className="block text-xs font-medium text-slate-400 mb-1">Product Category *</label>
+              <select
+                value={form.product_category}
+                onChange={(e) => setForm({ ...form, product_category: e.target.value })}
                 className="sa-input"
-              />
+              >
+                {DATASET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Product Name</label>
-              <input
-                type="text"
-                value={form.product_name}
-                onChange={(e) => setForm({ ...form, product_name: e.target.value })}
-                className="sa-input"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Category</label>
-              <input
-                type="text"
-                value={form.category}
-                onChange={(e) => setForm({ ...form, category: e.target.value })}
-                className="sa-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Reviewer ID</label>
-              <input
-                type="text"
-                value={form.reviewer_id}
-                onChange={(e) => setForm({ ...form, reviewer_id: e.target.value })}
-                className="sa-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Rating (1-5)</label>
+              <label className="block text-xs font-medium text-slate-400 mb-1">Rating (1-5) *</label>
               <select
                 value={form.rating}
                 onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })}
@@ -153,26 +134,15 @@ export default function ReviewAnalysisPage() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-xs pt-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.verified_purchase}
-                onChange={(e) => setForm({ ...form, verified_purchase: e.target.checked })}
-                className="rounded border-slate-600"
-              />
-              <span>Verified Purchase</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.save_to_db}
-                onChange={(e) => setForm({ ...form, save_to_db: e.target.checked })}
-                className="rounded border-slate-600"
-              />
-              <span>Save to PostgreSQL</span>
-            </label>
-          </div>
+          <label className="flex items-center gap-2 cursor-pointer text-xs">
+            <input
+              type="checkbox"
+              checked={form.save_to_db}
+              onChange={(e) => setForm({ ...form, save_to_db: e.target.checked })}
+              className="rounded border-slate-600"
+            />
+            <span>Save scored review to Neon PostgreSQL</span>
+          </label>
 
           <div className="flex gap-2 pt-2">
             <button type="submit" disabled={loading} className="sa-btn-primary flex-1">
@@ -184,14 +154,14 @@ export default function ReviewAnalysisPage() {
               onClick={() =>
                 setForm({
                   ...form,
-                  review_text: 'OMG AMAZING BEST PRODUCT EVER!!! 100% LIFE CHANGING MUST BUY RIGHT NOW FOR EVERYONE!!!',
+                  product_category: 'Home_and_Kitchen_5',
                   rating: 5,
-                  verified_purchase: false
+                  review_text: '10 Stars, I would highly recommend this item. We love this blanket, great quality and very soft!'
                 })
               }
               className="sa-btn-secondary text-xs"
             >
-              Load Sample
+              Load Dataset Sample
             </button>
           </div>
         </form>
@@ -203,12 +173,11 @@ export default function ReviewAnalysisPage() {
               <Sparkles className="h-8 w-8 mx-auto text-violet-500 opacity-75" />
               <div className="font-medium text-slate-700 dark:text-slate-200">Ready for Analysis</div>
               <p className="text-xs max-w-md mx-auto">
-                Submit a review to view its calibrated suspicion probability, 0-100 risk gauge, sentiment score, LIME highlights, and investigation guidance.
+                Submit review text, rating, and category to inspect the trained classifier prediction, 0-100 risk gauge, VADER sentiment, LIME token highlights, and text indicators.
               </p>
             </div>
           ) : (
             <>
-              {/* Score & Gauge Summary */}
               <div className="sa-card p-5 grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
                 <RiskGauge score={result.risk_score} />
                 <div className="sm:col-span-2 space-y-3">
@@ -222,7 +191,6 @@ export default function ReviewAnalysisPage() {
                     )}
                   </div>
 
-                  {/* Probability Bar */}
                   <div>
                     <div className="flex justify-between text-xs mb-1">
                       <span className="text-slate-500 dark:text-slate-400">Model Suspicion Probability</span>
@@ -249,7 +217,6 @@ export default function ReviewAnalysisPage() {
                 </div>
               </div>
 
-              {/* Highlighted Text & Explanation */}
               <div className="sa-card p-5 space-y-3">
                 <h3 className="text-sm font-semibold">Highlighted Review Text (LIME Token Attributions)</h3>
                 <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-obsidian-850 p-3.5 text-sm leading-relaxed">
@@ -258,17 +225,16 @@ export default function ReviewAnalysisPage() {
                 <p className="text-sm text-slate-700 dark:text-slate-300">{result.explanation_summary}</p>
               </div>
 
-              {/* Feature Contributions Chart */}
               {contribData.length > 0 && (
                 <div className="sa-card p-5">
-                  <h3 className="text-sm font-semibold mb-1">Top Model Feature Contributions</h3>
+                  <h3 className="text-sm font-semibold mb-1">Important Text & Category Indicators</h3>
                   <p className="text-xs text-slate-500 mb-3">Positive weights increase suspicion; negative weights support genuine classification.</p>
                   <div className="h-56">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={contribData} layout="vertical" margin={{ left: 40 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
                         <XAxis type="number" tick={{ fontSize: 11, fill: '#94A3B8' }} />
-                        <YAxis dataKey="feature" type="category" width={110} tick={{ fontSize: 11, fill: '#94A3B8' }} />
+                        <YAxis dataKey="feature" type="category" width={120} tick={{ fontSize: 11, fill: '#94A3B8' }} />
                         <Tooltip contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }} />
                         <Bar dataKey="contribution">
                           {contribData.map((entry, idx) => (
@@ -281,7 +247,6 @@ export default function ReviewAnalysisPage() {
                 </div>
               )}
 
-              {/* Next Steps & Limitations */}
               <div className="sa-card p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div>
                   <h4 className="font-semibold text-sm mb-2 flex items-center gap-1.5">

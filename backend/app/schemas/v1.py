@@ -1,7 +1,6 @@
 """Pydantic v2 request and response schemas for ReviewShield AI API v1."""
 
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -9,11 +8,11 @@ from pydantic import BaseModel, Field
 class AnalyzeReviewRequest(BaseModel):
     review_text: str = Field(..., min_length=3, max_length=10000)
     rating: float = Field(..., ge=1.0, le=5.0)
-    product_id: str = Field(..., min_length=1, max_length=120)
+    product_category: str = Field(default="General", min_length=1, max_length=120)
+    product_id: Optional[str] = Field(default=None, max_length=120)
     product_name: Optional[str] = Field(default=None, max_length=255)
-    category: Optional[str] = Field(default="General", max_length=120)
     reviewer_id: Optional[str] = Field(default=None, max_length=120)
-    verified_purchase: bool = False
+    verified_purchase: Optional[bool] = None
     save_to_db: bool = True
 
 
@@ -38,6 +37,7 @@ class InvestigationNoteRequest(BaseModel):
 class AssistantChatRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=2000)
     review_id: Optional[int] = None
+    dataset_id: Optional[int] = None
 
 
 class ReportGenerateRequest(BaseModel):
@@ -45,3 +45,4 @@ class ReportGenerateRequest(BaseModel):
     format: str = Field(default="pdf", pattern="^(pdf|csv)$")
     investigation_id: Optional[int] = None
     review_id: Optional[int] = None
+    dataset_id: Optional[int] = None

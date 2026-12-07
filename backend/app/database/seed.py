@@ -1,4 +1,4 @@
-"""Idempotent demonstration data & real ML evaluation metrics seeder."""
+"""Idempotent model evaluation sync & optional demonstration data seeder."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ from app.core.logging import logger
 from app.ml.prediction import get_predictor
 from app.ml.preprocessing import normalize_review_date
 from app.models.entities import (
+    Dataset,
     Investigation,
     InvestigationNote,
     InvestigationReview,
@@ -29,7 +30,7 @@ def seed_model_runs(db: Session) -> None:
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     selected_name = summary.get("selected_model")
     dataset_name = summary.get("dataset_name", "unknown")
-    model_version = summary.get("model_version", "v1.0")
+    model_version = summary.get("model_version", "v2.0")
 
     for entry in summary.get("models", []):
         m_name = entry["model_name"]
@@ -61,10 +62,10 @@ def seed_model_runs(db: Session) -> None:
 
 
 def seed_demo_data(db: Session) -> None:
-    """Idempotently seed sample_reviews.csv using the real ML pipeline when available."""
+    """Sync model_runs and optionally seed demo reviews only if DB has zero reviews and SEED_DEMO_DATA=true."""
     seed_model_runs(db)
 
-    if db.query(Review).count() > 0:
+    if db.query(Review).count() > 0 or db.query(Dataset).count() > 0:
         return
 
     predictor = get_predictor()
@@ -78,6 +79,21 @@ def seed_demo_data(db: Session) -> None:
         return
 
     logger.info("Seeding clearly labelled demonstration dataset from %s...", sample_csv)
+    ds = Dataset(
+        name="sample_demo",
+        source_filename="sample_reviews.csv",
+        total_records=0,
+        duplicate_count=0,
+        has_reviewer_ids=True,
+        has_product_ids=True,
+        has_timestamps=True,
+        has_verified_purchase=True,
+        has_original_labels=False,
+        is_sample=True,
+    )
+    db.add(ds)
+    db.flush()
+
     df = pd.read_csv(sample_csv)
     created_reviews = []
 
@@ -87,26 +103,27 @@ def seed_demo_data(db: Session) -> None:
             db=db,
             review_text=str(row["review_text"]),
             rating=float(row["rating"]),
+            product_category=str(row["category"]),
             external_product_id=str(row["product_id"]),
             product_name=str(row["product_name"]),
-            category=str(row["category"]),
             external_reviewer_id=str(row["reviewer_id"]),
             external_review_id=str(row["external_review_id"]),
             review_date=dt,
             verified_purchase=str(row["verified_purchase"]).lower() == "true",
             helpful_votes=int(row.get("helpful_votes", 0)),
+            dataset_id=ds.id,
             dataset_source="sample_demo",
             is_sample=True,
             run_lime=False,
         )
         created_reviews.append(rev)
 
-    # Seed two realistic sample investigation cases referencing high-risk demo reviews
+    ds.total_records = len(created_reviews)
     high_risk = [r for r in created_reviews if r.risk_score >= 60]
     if high_risk and db.query(Investigation).count() == 0:
         inv1 = Investigation(
             title="Duplicate Promotional Language Cluster (Demo Case)",
-            description="Automated screening detected identical high-exclamation promotional reviews across multiple products by REV-BURST-901.",
+            description="Automated screening detected identical promotional reviews across multiple products.",
             status="Under Review",
             priority="High",
         )
@@ -117,7 +134,7 @@ def seed_demo_data(db: Session) -> None:
         db.add(
             InvestigationNote(
                 investigation_id=inv1.id,
-                note="Initial triage: review text shows exact duplication across Electronics and Home & Kitchen items. Pending human order verification.",
+                note="Initial triage: pending human verification.",
             )
         )
 

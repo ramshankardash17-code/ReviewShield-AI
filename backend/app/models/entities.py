@@ -25,10 +25,34 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class Dataset(Base):
+    __tablename__ = "datasets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(160), unique=True, nullable=False, index=True)
+    source_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    total_records: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    has_reviewer_ids: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_product_ids: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_timestamps: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_verified_purchase: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_original_labels: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    label_mapping: Mapped[Optional[Dict[str, str]]] = mapped_column(JSON, nullable=True)
+    summary_stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    is_sample: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    reviews: Mapped[List["Review"]] = relationship("Review", back_populates="dataset", cascade="all, delete-orphan")
+
+
 class Batch(Base):
     __tablename__ = "batches"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    dataset_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     dataset_name: Mapped[str] = mapped_column(String(120), nullable=False, default="uploaded_csv")
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -53,7 +77,7 @@ class Reviewer(Base):
     average_review_length: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     suspicious_review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     behaviour_features: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
-    dataset_source: Mapped[str] = mapped_column(String(80), nullable=False, default="sample_demo")
+    dataset_source: Mapped[str] = mapped_column(String(80), nullable=False, default="manual_analysis")
     is_sample: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -73,11 +97,11 @@ class Product(Base):
     total_reviews: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     average_rating: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     suspicious_review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    dataset_source: Mapped[str] = mapped_column(String(80), nullable=False, default="sample_demo")
+    dataset_source: Mapped[str] = mapped_column(String(80), nullable=False, default="manual_analysis")
     is_sample: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    reviews: Mapped[List["Review"]] = relationship("Review", back_populates="product", cascade="all, delete-orphan")
+    reviews: Mapped[List["Review"]] = relationship("Review", back_populates="product")
 
 
 class Review(Base):
@@ -86,40 +110,50 @@ class Review(Base):
         Index("idx_reviews_risk_score", "risk_score"),
         Index("idx_reviews_prediction", "prediction"),
         Index("idx_reviews_sentiment", "sentiment"),
+        Index("idx_reviews_ds_pred", "dataset_id", "prediction"),
+        Index("idx_reviews_ds_cat", "dataset_id", "product_category"),
+        Index("idx_reviews_ds_orig", "dataset_id", "original_label"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     external_review_id: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    dataset_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     reviewer_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("reviewers.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    product_id: Mapped[int] = mapped_column(
-        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    product_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
     )
     batch_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("batches.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    product_category: Mapped[str] = mapped_column(String(120), nullable=False, default="General", index=True)
     review_text: Mapped[str] = mapped_column(Text, nullable=False)
     processed_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    rating: Mapped[float] = mapped_column(Float, nullable=False)
-    review_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
-    verified_purchase: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rating: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    review_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    verified_purchase: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     helpful_votes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sentiment: Mapped[str] = mapped_column(String(30), nullable=False, default="Neutral")
     sentiment_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    original_label: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
     prediction: Mapped[str] = mapped_column(String(40), nullable=False, default="Likely Genuine")
     risk_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     model_probability: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     model_version: Mapped[str] = mapped_column(String(80), nullable=False, default="unscored")
     explanation_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     explanation_details: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
-    dataset_source: Mapped[str] = mapped_column(String(80), nullable=False, default="sample_demo", index=True)
+    is_duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    duplicate_group_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    dataset_source: Mapped[str] = mapped_column(String(120), nullable=False, default="manual_analysis", index=True)
     is_sample: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    ground_truth_label: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    dataset: Mapped[Optional["Dataset"]] = relationship("Dataset", back_populates="reviews")
     reviewer: Mapped[Optional["Reviewer"]] = relationship("Reviewer", back_populates="reviews")
-    product: Mapped["Product"] = relationship("Product", back_populates="reviews")
+    product: Mapped[Optional["Product"]] = relationship("Product", back_populates="reviews")
     batch: Mapped[Optional["Batch"]] = relationship("Batch", back_populates="reviews")
     investigation_links: Mapped[List["InvestigationReview"]] = relationship(
         "InvestigationReview", back_populates="review", cascade="all, delete-orphan"
@@ -144,23 +178,22 @@ class Investigation(Base):
         "InvestigationReview", back_populates="investigation", cascade="all, delete-orphan"
     )
     notes: Mapped[List["InvestigationNote"]] = relationship(
-        "InvestigationNote", back_populates="investigation", cascade="all, delete-orphan", order_by="InvestigationNote.created_at.desc()"
+        "InvestigationNote",
+        back_populates="investigation",
+        cascade="all, delete-orphan",
+        order_by="InvestigationNote.created_at.desc()",
     )
 
 
 class InvestigationReview(Base):
     __tablename__ = "investigation_reviews"
-    __table_args__ = (
-        UniqueConstraint("investigation_id", "review_id", name="uq_investigation_review"),
-    )
+    __table_args__ = (UniqueConstraint("investigation_id", "review_id", name="uq_investigation_review"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     investigation_id: Mapped[int] = mapped_column(
         ForeignKey("investigations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    review_id: Mapped[int] = mapped_column(
-        ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     investigation: Mapped["Investigation"] = relationship("Investigation", back_populates="review_links")
@@ -200,9 +233,7 @@ class ReviewSimilarity(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    review_id: Mapped[int] = mapped_column(
-        ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True)
     similar_review_id: Mapped[int] = mapped_column(
         ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True
     )

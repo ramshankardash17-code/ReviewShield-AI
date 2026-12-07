@@ -1,9 +1,16 @@
 import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Users } from 'lucide-react'
+import { Info, Users } from 'lucide-react'
 import { api } from '../services/api'
 import { ReviewerSummary } from '../types'
 import { PredictionBadge, RiskScoreBadge } from '../components/reviews/RiskBadges'
+
+interface ReviewerListResponse {
+  available: boolean
+  reason?: string | null
+  required_columns: string[]
+  items: ReviewerSummary[]
+}
 
 interface ReviewerDetail extends ReviewerSummary {
   reviews: {
@@ -13,7 +20,7 @@ interface ReviewerDetail extends ReviewerSummary {
     sentiment: string
     prediction: string
     risk_score: number
-    review_date: string
+    review_date?: string | null
     review_text: string
   }[]
 }
@@ -21,18 +28,55 @@ interface ReviewerDetail extends ReviewerSummary {
 export default function ReviewerBehaviourPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  const listQuery = useQuery<ReviewerSummary[]>({
+  const listQuery = useQuery<ReviewerListResponse>({
     queryKey: ['reviewers'],
     queryFn: async () => (await api.get('/reviewers')).data
   })
 
-  const activeId = selectedId || listQuery.data?.[0]?.external_reviewer_id || null
+  const items = listQuery.data?.items || []
+  const activeId = selectedId || items[0]?.external_reviewer_id || null
 
   const detailQuery = useQuery<ReviewerDetail>({
     queryKey: ['reviewer-detail', activeId],
     queryFn: async () => (await api.get(`/reviewers/${activeId}`)).data,
-    enabled: Boolean(activeId)
+    enabled: Boolean(listQuery.data?.available && activeId)
   })
+
+  if (listQuery.data && !listQuery.data.available) {
+    return (
+      <div className="space-y-6 max-w-3xl">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Reviewer Behaviour Analysis</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Observable reviewer-level activity analytics.
+          </p>
+        </div>
+        <div className="sa-card p-8 space-y-4">
+          <div className="flex items-start gap-3">
+            <Info className="h-6 w-6 text-blue-500 shrink-0 mt-0.5" />
+            <div className="space-y-2">
+              <h2 className="text-base font-semibold">Unavailable for Current Dataset</h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {listQuery.data.reason}
+              </p>
+              <div className="pt-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                  Required Columns to Enable Reviewer Behaviour Analytics
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {listQuery.data.required_columns.map((col) => (
+                    <code key={col} className="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-obsidian-850 border border-slate-200 dark:border-slate-700">
+                      {col}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const detail = detailQuery.data
   const bf = detail?.behaviour_features || {}
@@ -42,13 +86,13 @@ export default function ReviewerBehaviourPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Reviewer Behaviour Analysis</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Observable activity profiles (frequency, rating deviation, duplicates, and product diversity). Does not infer identity or personal attributes.
+          Observable activity profiles (frequency, rating deviation, duplicates, and product diversity).
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5 sa-card divide-y divide-slate-200 dark:divide-slate-800 max-h-[640px] overflow-y-auto">
-          {(listQuery.data || []).map((rv) => (
+          {items.map((rv) => (
             <button
               key={rv.id}
               type="button"
@@ -87,7 +131,7 @@ export default function ReviewerBehaviourPage() {
                   </div>
                 </div>
                 <span className="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-obsidian-850">
-                  {bf.history_available ? 'Multi-Review History' : 'Limited Single-Review History'}
+                  {bf.history_available ? 'Multi-Review History' : 'Single Review Observed'}
                 </span>
               </div>
 
@@ -114,7 +158,9 @@ export default function ReviewerBehaviourPage() {
                   {detail.reviews.map((r) => (
                     <div key={r.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-1">
                       <div className="flex justify-between items-center gap-2">
-                        <span className="font-mono font-medium">{r.external_review_id} · {r.rating}★ · {r.review_date.slice(0, 10)}</span>
+                        <span className="font-mono font-medium">
+                          {r.external_review_id} · {r.rating}★ · {r.review_date ? r.review_date.slice(0, 10) : 'No timestamp'}
+                        </span>
                         <div className="flex items-center gap-1.5">
                           <PredictionBadge prediction={r.prediction} />
                           <RiskScoreBadge score={r.risk_score} />

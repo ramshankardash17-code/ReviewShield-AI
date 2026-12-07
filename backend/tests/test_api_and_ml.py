@@ -77,7 +77,9 @@ def test_health_and_model_status(client: TestClient):
 
     m_resp = client.get("/api/v1/models/metrics")
     assert m_resp.status_code == 200
-    assert len(m_resp.json()["runs"]) == 4
+    runs = m_resp.json()["runs"]
+    assert len(runs) == 4
+    assert "classification_report" in runs[0]["evaluation_metrics"]
 
 
 def test_dashboard_summary_and_trends(client: TestClient):
@@ -85,18 +87,20 @@ def test_dashboard_summary_and_trends(client: TestClient):
     assert sum_resp.status_code == 200
     summary = sum_resp.json()
     assert summary["kpis"]["total_reviews"] == 18
-    assert summary["is_sample_only"] is True
     assert len(summary["category_analysis"]) > 0
+    assert len(summary["rating_distribution"]) > 0
+    assert summary["model_performance"] is not None
 
     tr_resp = client.get("/api/v1/dashboard/trends")
     assert tr_resp.status_code == 200
-    assert len(tr_resp.json()) > 0
+    assert tr_resp.json()["available"] is True
+    assert len(tr_resp.json()["points"]) > 0
 
 
 def test_analyze_single_review_and_validation(client: TestClient):
     bad_resp = client.post(
         "/api/v1/reviews/analyze",
-        json={"review_text": "hi", "rating": 5.0, "product_id": "P1"},
+        json={"review_text": "hi", "rating": 5.0, "product_category": "Home_and_Kitchen_5"},
     )
     assert bad_resp.status_code == 422
 
@@ -105,11 +109,7 @@ def test_analyze_single_review_and_validation(client: TestClient):
         json={
             "review_text": "Used this espresso machine for three weeks. Preheating takes 10 minutes and steam wand pressure is steady.",
             "rating": 4.0,
-            "product_id": "PROD-TEST-99",
-            "product_name": "Test Espresso",
-            "category": "Home & Kitchen",
-            "reviewer_id": "REV-TEST-01",
-            "verified_purchase": True,
+            "product_category": "Home_and_Kitchen_5",
             "save_to_db": True,
         },
     )
@@ -118,50 +118,55 @@ def test_analyze_single_review_and_validation(client: TestClient):
     assert body["prediction"] in {"Likely Genuine", "Suspicious"}
     assert 0.0 <= body["risk_score"] <= 100.0
     assert body["sentiment"] in {"Positive", "Neutral", "Negative"}
+    assert body["category"] == "Home_and_Kitchen_5"
     assert "explanation_details" in body
 
 
-def test_csv_bulk_upload_validation_and_chunking(client: TestClient):
-    csv_content = (
-        "review_id,reviewer_id,product_id,product_name,category,rating,review_date,verified_purchase,review_text\n"
-        "CSV-001,REV-CSV-1,PROD-CSV-1,Desk Lamp,Office,5,2026-12-01,true,Bright adjustable desk lamp with solid aluminum arm.\n"
-        "CSV-002,REV-CSV-2,PROD-CSV-1,Desk Lamp,Office,99,2026-12-01,false,Invalid rating row should be reported cleanly.\n"
-        "CSV-003,REV-CSV-1,PROD-CSV-1,Desk Lamp,Office,5,bad-date,false,Invalid date row should be reported cleanly.\n"
-        "CSV-001,REV-CSV-1,PROD-CSV-1,Desk Lamp,Office,5,2026-12-01,true,Duplicate review_id row should be skipped.\n"
+def test_csv_bulk_upload_preserves_duplicates_and_limitations(client: TestClient):
+    # Actual fake reviews dataset schema: category, rating, label, text_ (with an intentional duplicate and invalid row)
+    kaggle_csv = (
+        "category,rating,label,text_\n"
+        'Home_and_Kitchen_5,5.0,OR,"Sturdy stainless steel kettle that boils water quickly and pours cleanly."\n'
+        'Home_and_Kitchen_5,5.0,OR,"Sturdy stainless steel kettle that boils water quickly and pours cleanly."\n'
+        'Electronics_5,5.0,CG,"10 Stars, I would highly recommend this item. We love this headset."\n'
+        'Electronics_5,99.0,CG,"Invalid rating row must be logged cleanly."\n'
     ).encode("utf-8")
 
     up_resp = client.post(
         "/api/v1/reviews/bulk-upload",
-        files={"file": ("test_batch.csv", io.BytesIO(csv_content), "text/csv")},
-        data={"dataset_name": "pytest_batch"},
+        files={"file": ("actual_schema_sample.csv", io.BytesIO(kaggle_csv), "text/csv")},
+        data={"dataset_name": "actual_schema_test"},
     )
     assert up_resp.status_code == 200
     batch = up_resp.json()
+    ds_id = batch["dataset_id"]
     assert batch["total_rows"] == 4
-    assert batch["processed_rows"] == 1
-    assert batch["failed_rows"] == 2
+    assert batch["processed_rows"] == 3  # Duplicate preserved, invalid rating rejected
+    assert batch["failed_rows"] == 1
     assert batch["duplicate_rows"] == 1
-    assert len(batch["error_details"]) == 3
 
-    # Also verify direct upload of mexwell/fake-reviews-dataset schema (category,rating,label,text_)
-    kaggle_csv = (
-        "category,rating,label,text_\n"
-        "Home_and_Kitchen_5,5.0,OR,\"Sturdy stainless steel kettle that boils water quickly and pours cleanly.\"\n"
-        "Electronics_5,5.0,CG,\"Best headphones ever 100% recommend to everyone must buy now!!\"\n"
-    ).encode("utf-8")
-    k_resp = client.post(
-        "/api/v1/reviews/bulk-upload",
-        files={"file": ("mexwell_sample.csv", io.BytesIO(kaggle_csv), "text/csv")},
-        data={"dataset_name": "mexwell_sample"},
-    )
-    assert k_resp.status_code == 200
-    k_batch = k_resp.json()
-    assert k_batch["processed_rows"] == 2
-    assert k_batch["failed_rows"] == 0
+    # Verify dataset limitation guards for dataset without reviewer_id/product_id/review_date
+    net_resp = client.get(f"/api/v1/network?dataset_id={ds_id}")
+    assert net_resp.status_code == 200
+    assert net_resp.json()["available"] is False
+    assert "reviewer_id" in net_resp.json()["required_columns"]
+
+    rev_behav = client.get(f"/api/v1/reviewers?dataset_id={ds_id}")
+    assert rev_behav.status_code == 200
+    assert rev_behav.json()["available"] is False
+
+    tr_resp = client.get(f"/api/v1/dashboard/trends?dataset_id={ds_id}")
+    assert tr_resp.status_code == 200
+    assert tr_resp.json()["available"] is False
+
+    # Verify original_label preserved separately from prediction
+    ds_sum = client.get(f"/api/v1/dashboard/summary?dataset_id={ds_id}").json()
+    assert ds_sum["kpis"]["total_reviews"] == 3
+    assert ds_sum["kpis"]["duplicate_reviews"] == 1
+    assert len(ds_sum["original_label_distribution"]) == 2
 
 
 def test_investigations_network_assistant_and_reports(client: TestClient):
-    # List reviews to pick an ID
     revs = client.get("/api/v1/reviews").json()["items"]
     target_id = revs[0]["id"]
 
@@ -192,13 +197,9 @@ def test_investigations_network_assistant_and_reports(client: TestClient):
     assert note_resp.status_code == 201
     assert len(note_resp.json()["notes"]) == 2
 
-    net_resp = client.get("/api/v1/network")
-    assert net_resp.status_code == 200
-    assert net_resp.json()["metrics"]["node_count"] > 0
-
     chat_resp = client.post(
         "/api/v1/assistant/chat",
-        json={"question": "Summarise the suspicious reviews and top products in this dataset."},
+        json={"question": "Summarise the suspicious reviews and top categories in this dataset."},
     )
     assert chat_resp.status_code == 200
     chat = chat_resp.json()
@@ -219,4 +220,4 @@ def test_investigations_network_assistant_and_reports(client: TestClient):
         json={"title": "Pytest CSV Report", "format": "csv"},
     )
     assert csv_resp.status_code == 200
-    assert "external_review_id" in csv_resp.text
+    assert "original_label" in csv_resp.text

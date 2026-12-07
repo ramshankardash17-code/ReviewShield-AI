@@ -17,13 +17,12 @@ interface ModelRun {
     f1: number
     roc_auc: number
     pr_auc: number
+    cv_f1_mean?: number
+    cv_f1_std?: number
     confusion_matrix: number[][]
+    classification_report?: Record<string, any>
     split_strategy?: string
     selection_rationale?: string
-    cross_category_generalization?: {
-      held_out_categories: string[]
-      metrics: { f1: number; roc_auc: number; pr_auc: number }
-    }
   }
 }
 
@@ -75,6 +74,8 @@ export default function ReportsAndModelsPage() {
   }
 
   const runs = modelsQuery.data?.runs || []
+  const selectedRun = runs.find((r) => r.is_selected) || runs[0]
+  const clsReport = selectedRun?.evaluation_metrics?.classification_report
 
   return (
     <div className="space-y-6">
@@ -101,22 +102,13 @@ export default function ReportsAndModelsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">Report Title</label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="sa-input"
-            />
+            <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} className="sa-input" />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">
               Scope to Investigation Case (Optional)
             </label>
-            <select
-              value={investigationId}
-              onChange={(e) => setInvestigationId(e.target.value)}
-              className="sa-input"
-            >
+            <select value={investigationId} onChange={(e) => setInvestigationId(e.target.value)} className="sa-input">
               <option value="">All Dataset Findings & Top Suspicious Reviews</option>
               {(invQuery.data || []).map((inv) => (
                 <option key={inv.id} value={inv.id}>
@@ -141,16 +133,14 @@ export default function ReportsAndModelsPage() {
 
       {/* Model Comparison Table */}
       <div className="sa-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-violet-500" />
-              Trained ML Model Comparison (Real Evaluation Metrics)
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Evaluated on deduplicated stratified holdout from mexwell/fake-reviews-dataset (Kaggle).
-            </p>
-          </div>
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-violet-500" />
+            Trained ML Model Comparison (Real Evaluation Results)
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Evaluated on datasets/fake reviews dataset.csv (40,432 records) with StratifiedGroupKFold (duplicates grouped by normalized text).
+          </p>
         </div>
 
         <div className="overflow-x-auto">
@@ -162,8 +152,8 @@ export default function ReportsAndModelsPage() {
                 <th className="px-4 py-3">Precision</th>
                 <th className="px-4 py-3">Recall</th>
                 <th className="px-4 py-3">F1-Score</th>
+                <th className="px-4 py-3">3-Fold CV F1</th>
                 <th className="px-4 py-3">ROC-AUC</th>
-                <th className="px-4 py-3">PR-AUC</th>
                 <th className="px-4 py-3">Status</th>
               </tr>
             </thead>
@@ -184,8 +174,10 @@ export default function ReportsAndModelsPage() {
                       <td className="px-4 py-3">{(m.precision * 100).toFixed(2)}%</td>
                       <td className="px-4 py-3">{(m.recall * 100).toFixed(2)}%</td>
                       <td className="px-4 py-3 font-bold text-blue-400">{(m.f1 * 100).toFixed(2)}%</td>
+                      <td className="px-4 py-3">
+                        {m.cv_f1_mean ? `${(m.cv_f1_mean * 100).toFixed(2)}% ± ${((m.cv_f1_std || 0) * 100).toFixed(2)}%` : '—'}
+                      </td>
                       <td className="px-4 py-3">{m.roc_auc.toFixed(4)}</td>
-                      <td className="px-4 py-3">{m.pr_auc.toFixed(4)}</td>
                       <td className="px-4 py-3">
                         {r.is_selected ? (
                           <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
@@ -204,6 +196,43 @@ export default function ReportsAndModelsPage() {
           </table>
         </div>
       </div>
+
+      {/* Classification Report for Selected Model */}
+      {clsReport && (
+        <div className="sa-card p-5 space-y-3">
+          <h3 className="text-sm font-semibold">
+            Classification Report — {selectedRun?.model_name}
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-obsidian-850 text-slate-500 uppercase">
+                <tr>
+                  <th className="px-4 py-2">Class</th>
+                  <th className="px-4 py-2">Precision</th>
+                  <th className="px-4 py-2">Recall</th>
+                  <th className="px-4 py-2">F1-Score</th>
+                  <th className="px-4 py-2">Support</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {['OR (Likely Genuine)', 'CG (Suspicious)', 'macro avg', 'weighted avg'].map((key) => {
+                  const row = clsReport[key]
+                  if (!row) return null
+                  return (
+                    <tr key={key}>
+                      <td className="px-4 py-2 font-medium">{key}</td>
+                      <td className="px-4 py-2">{(row.precision * 100).toFixed(2)}%</td>
+                      <td className="px-4 py-2">{(row.recall * 100).toFixed(2)}%</td>
+                      <td className="px-4 py-2">{(row['f1-score'] * 100).toFixed(2)}%</td>
+                      <td className="px-4 py-2">{row.support}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

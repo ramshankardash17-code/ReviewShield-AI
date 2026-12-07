@@ -1,4 +1,4 @@
-"""ReportLab PDF and CSV investigation report generation backed by real database records."""
+"""ReportLab PDF and CSV investigation report generation backed by SQL aggregations."""
 
 from datetime import datetime, timezone
 import io
@@ -10,14 +10,20 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.ml.prediction import get_predictor
-from app.models.entities import Investigation, ModelRun, Review
+from app.models.entities import Dataset, Investigation, ModelRun, Review
 
 
-def generate_csv_report(db: Session, investigation_id: Optional[int] = None) -> bytes:
-    """Export stored reviews (all or scoped to an investigation) to CSV bytes."""
+def generate_csv_report(
+    db: Session,
+    investigation_id: Optional[int] = None,
+    dataset_id: Optional[int] = None,
+    limit: int = 5000,
+) -> bytes:
+    """Export stored reviews (up to limit) to CSV bytes preserving original_label and prediction."""
     if investigation_id is not None:
         inv = (
             db.query(Investigation)
@@ -35,37 +41,33 @@ def generate_csv_report(db: Session, investigation_id: Optional[int] = None) -> 
             else []
         )
     else:
-        reviews = (
-            db.query(Review)
-            .options(joinedload(Review.product), joinedload(Review.reviewer))
-            .order_by(Review.risk_score.desc())
-            .all()
-        )
+        q = db.query(Review).options(joinedload(Review.product), joinedload(Review.reviewer))
+        if dataset_id is not None:
+            q = q.filter(Review.dataset_id == dataset_id)
+        reviews = q.order_by(Review.risk_score.desc()).limit(limit).all()
 
     rows = [
         {
             "external_review_id": r.external_review_id,
-            "reviewer_id": r.reviewer.external_reviewer_id if r.reviewer else "",
-            "product_id": r.product.external_product_id if r.product else "",
-            "product_name": r.product.product_name if r.product else "",
-            "category": r.product.category if r.product else "",
+            "dataset_id": r.dataset_id,
+            "product_category": r.product_category,
             "rating": r.rating,
-            "verified_purchase": r.verified_purchase,
-            "sentiment": r.sentiment,
-            "sentiment_score": r.sentiment_score,
+            "original_label": r.original_label or "",
             "prediction": r.prediction,
             "risk_score": r.risk_score,
             "model_probability": r.model_probability,
             "model_version": r.model_version,
+            "sentiment": r.sentiment,
+            "sentiment_score": r.sentiment_score,
+            "is_duplicate": r.is_duplicate,
             "dataset_source": r.dataset_source,
-            "review_date": r.review_date.isoformat(),
             "review_text": r.review_text,
+            "processed_text": r.processed_text,
             "explanation_summary": r.explanation_summary or "",
         }
         for r in reviews
     ]
-    df = pd.DataFrame(rows)
-    return df.to_csv(index=False).encode("utf-8")
+    return pd.DataFrame(rows).to_csv(index=False).encode("utf-8")
 
 
 def generate_pdf_report(
@@ -73,8 +75,9 @@ def generate_pdf_report(
     title: str = "ReviewShield AI Investigation Report",
     investigation_id: Optional[int] = None,
     review_id: Optional[int] = None,
+    dataset_id: Optional[int] = None,
 ) -> bytes:
-    """Generate a structured PDF report using ReportLab from actual database records."""
+    """Generate a structured PDF report using ReportLab from SQL-aggregated PostgreSQL records."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -106,31 +109,44 @@ def generate_pdf_report(
     elements.append(Paragraph(f"Generated: {now_str}", body_style))
     elements.append(Spacer(1, 10))
 
-    # Dataset Summary from PostgreSQL
-    all_reviews = (
-        db.query(Review)
-        .options(joinedload(Review.product), joinedload(Review.reviewer))
-        .order_by(Review.risk_score.desc())
-        .all()
+    if dataset_id is None:
+        ds = db.query(Dataset).order_by(Dataset.is_sample.asc(), Dataset.id.desc()).first()
+        dataset_id = ds.id if ds else None
+
+    clauses = [Review.dataset_id == dataset_id] if dataset_id is not None else []
+    agg = (
+        db.query(
+            func.count(Review.id).label("total"),
+            func.sum(case((Review.prediction == "Suspicious", 1), else_=0)).label("suspicious"),
+            func.sum(case((Review.risk_score >= 60, 1), else_=0)).label("high_risk"),
+            func.sum(case((Review.risk_score >= 80, 1), else_=0)).label("very_high"),
+            func.sum(case((Review.sentiment == "Positive", 1), else_=0)).label("pos"),
+            func.sum(case((Review.sentiment == "Neutral", 1), else_=0)).label("neu"),
+            func.sum(case((Review.sentiment == "Negative", 1), else_=0)).label("neg"),
+            func.avg(Review.risk_score).label("avg_risk"),
+        )
+        .filter(*clauses)
+        .one()
     )
-    total = len(all_reviews)
-    suspicious = sum(1 for r in all_reviews if r.prediction == "Suspicious")
-    high_risk = sum(1 for r in all_reviews if r.risk_score >= 60)
-    very_high = sum(1 for r in all_reviews if r.risk_score >= 80)
-    pos = sum(1 for r in all_reviews if r.sentiment == "Positive")
-    neu = sum(1 for r in all_reviews if r.sentiment == "Neutral")
-    neg = sum(1 for r in all_reviews if r.sentiment == "Negative")
-    avg_risk = round(sum(r.risk_score for r in all_reviews) / total, 2) if total else 0.0
-    sources = sorted({r.dataset_source for r in all_reviews}) or ["None"]
+
+    total = int(agg.total or 0)
+    suspicious = int(agg.suspicious or 0)
+    high_risk = int(agg.high_risk or 0)
+    very_high = int(agg.very_high or 0)
+    pos, neu, neg = int(agg.pos or 0), int(agg.neu or 0), int(agg.neg or 0)
+    avg_risk = round(float(agg.avg_risk or 0.0), 2)
+
+    ds_obj = db.query(Dataset).filter(Dataset.id == dataset_id).first() if dataset_id else None
+    ds_name = ds_obj.name if ds_obj else "All Datasets"
 
     elements.append(Paragraph("1. Dataset & Risk Summary", heading_style))
     summary_table = Table(
         [
             ["Metric", "Value", "Metric", "Value"],
-            ["Total Reviews Analysed", str(total), "Suspicious Reviews", str(suspicious)],
-            ["High Risk (60-79+)", str(high_risk), "Very High Risk (80-100)", str(very_high)],
-            ["Average Risk Score", f"{avg_risk}/100", "Dataset Sources", ", ".join(sources)],
-            ["Sentiment (Pos/Neu/Neg)", f"{pos} / {neu} / {neg}", "Detection Rate", f"{(suspicious / max(1, total)) * 100:.1f}%"],
+            ["Total Reviews Analysed", f"{total:,}", "Suspicious Predicted", f"{suspicious:,}"],
+            ["High Risk (60-100)", f"{high_risk:,}", "Very High Risk (80-100)", f"{very_high:,}"],
+            ["Average Risk Score", f"{avg_risk}/100", "Dataset", ds_name[:34]],
+            ["Sentiment (Pos/Neu/Neg)", f"{pos:,} / {neu:,} / {neg:,}", "Suspicious Rate", f"{(suspicious / max(1, total)) * 100:.1f}%"],
         ],
         colWidths=[1.7 * inch, 1.6 * inch, 1.7 * inch, 1.9 * inch],
     )
@@ -147,7 +163,6 @@ def generate_pdf_report(
     )
     elements.append(summary_table)
 
-    # ML Model Information
     elements.append(Paragraph("2. Machine Learning Model Information", heading_style))
     predictor = get_predictor()
     status = predictor.get_status()
@@ -170,7 +185,6 @@ def generate_pdf_report(
     else:
         elements.append(Paragraph("No trained ML artifact loaded at report generation time.", body_style))
 
-    # Selected Investigation Details
     if investigation_id is not None:
         inv = (
             db.query(Investigation)
@@ -190,33 +204,32 @@ def generate_pdf_report(
             if inv.description:
                 elements.append(Paragraph(inv.description, body_style))
             for note in inv.notes:
-                elements.append(
-                    Paragraph(
-                        f"• [{note.created_at.strftime('%Y-%m-%d %H:%M')}] {note.note}",
-                        body_style,
-                    )
-                )
+                elements.append(Paragraph(f"• [{note.created_at.strftime('%Y-%m-%d %H:%M')}] {note.note}", body_style))
 
-    # Selected or Top Suspicious Reviews
     elements.append(Paragraph("4. Flagged Review Evidence & Explainability", heading_style))
     target_reviews = []
     if review_id is not None:
-        single = next((r for r in all_reviews if r.id == review_id), None)
+        single = db.query(Review).filter(Review.id == review_id).first()
         if single:
             target_reviews = [single]
     if not target_reviews:
-        target_reviews = [r for r in all_reviews if r.prediction == "Suspicious" or r.risk_score >= 60][:8]
+        target_reviews = (
+            db.query(Review)
+            .filter(*clauses, (Review.prediction == "Suspicious") | (Review.risk_score >= 60))
+            .order_by(Review.risk_score.desc())
+            .limit(8)
+            .all()
+        )
 
     if not target_reviews:
         elements.append(Paragraph("No suspicious reviews matched the current selection.", body_style))
     else:
         for r in target_reviews:
-            prod_name = r.product.product_name if r.product else "Unknown"
-            rev_ext = r.reviewer.external_reviewer_id if r.reviewer else "Unknown"
             elements.append(
                 Paragraph(
-                    f"<b>{r.external_review_id}</b> | Product: {prod_name} | Reviewer: {rev_ext} | "
-                    f"Rating: {r.rating}/5 | Risk: {r.risk_score}/100 ({r.prediction}) | Sentiment: {r.sentiment}",
+                    f"<b>{r.external_review_id}</b> | Category: {r.product_category} | "
+                    f"Rating: {r.rating}/5 | Original Label: {r.original_label or 'N/A'} | "
+                    f"Risk: {r.risk_score}/100 ({r.prediction}) | Sentiment: {r.sentiment}",
                     body_style,
                 )
             )
@@ -225,13 +238,12 @@ def generate_pdf_report(
                 elements.append(Paragraph(f"<i>Explanation:</i> {r.explanation_summary}", body_style))
             elements.append(Spacer(1, 6))
 
-    # Disclaimer & Limitations
     elements.append(Paragraph("5. Limitations & Decision-Support Disclaimer", heading_style))
     elements.append(
         Paragraph(
             "ReviewShield AI is a decision-support tool. Model probabilities and risk scores reflect statistical "
-            "similarity to training patterns, linguistic signals, and observable activity—they do not constitute proof "
-            "of fraudulent intent or reviewer identity. All moderation actions require independent human verification.",
+            "similarity to training patterns and linguistic signals—they do not constitute proof of fraudulent intent. "
+            "Datasets lacking reviewer_id, product_id, or review_date cannot support reviewer-behaviour or network-graph claims.",
             body_style,
         )
     )

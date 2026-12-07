@@ -1,11 +1,11 @@
-"""Investigation Center endpoints: cases, review links, human decisions, notes, and pattern signals."""
+"""Investigation Center endpoints: cases, review links, human decisions, notes, and duplicate signals."""
 
-from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.database.session import get_db
-from app.models.entities import Investigation, InvestigationNote, InvestigationReview, Review, Reviewer, ReviewSimilarity
+from app.models.entities import Investigation, InvestigationNote, InvestigationReview, Review, Reviewer
 from app.schemas.v1 import (
     InvestigationCreateRequest,
     InvestigationNoteRequest,
@@ -30,9 +30,10 @@ def _serialize_investigation(inv: Investigation) -> dict:
             {
                 "id": link.review.id,
                 "external_review_id": link.review.external_review_id,
-                "product_name": link.review.product.product_name if link.review.product else "Unknown",
+                "product_name": link.review.product.product_name if link.review.product else link.review.product_category,
                 "reviewer_id": link.review.reviewer.external_reviewer_id if link.review.reviewer else None,
                 "rating": link.review.rating,
+                "original_label": link.review.original_label,
                 "prediction": link.review.prediction,
                 "risk_score": link.review.risk_score,
                 "review_text": link.review.review_text[:200],
@@ -53,7 +54,7 @@ def _serialize_investigation(inv: Investigation) -> dict:
 
 @router.get("/signals")
 def get_investigation_signals(db: Session = Depends(get_db)):
-    """Return high-risk reviews, duplicate clusters, and unusual reviewer activity for triage."""
+    """Return high-risk reviews, preserved duplicate groups, and real reviewer signals if available."""
     high_risk = (
         db.query(Review)
         .options(joinedload(Review.product), joinedload(Review.reviewer))
@@ -63,25 +64,47 @@ def get_investigation_signals(db: Session = Depends(get_db)):
         .all()
     )
 
-    sim_pairs = db.query(ReviewSimilarity).order_by(ReviewSimilarity.similarity_score.desc()).limit(20).all()
-    dup_groups = []
-    for sp in sim_pairs:
-        r1 = db.query(Review).filter(Review.id == sp.review_id).first()
-        r2 = db.query(Review).filter(Review.id == sp.similar_review_id).first()
+    # Duplicate groups preserved from actual dataset
+    dup_groups_q = (
+        db.query(
+            Review.duplicate_group_id,
+            func.count(Review.id).label("cnt"),
+            func.min(Review.id).label("first_id"),
+            func.max(Review.id).label("last_id"),
+        )
+        .filter(Review.duplicate_group_id.isnot(None))
+        .group_by(Review.duplicate_group_id)
+        .having(func.count(Review.id) > 1)
+        .order_by(func.count(Review.id).desc())
+        .limit(15)
+        .all()
+    )
+
+    dup_pairs = []
+    for grp_id, cnt, first_id, last_id in dup_groups_q:
+        r1 = db.query(Review).filter(Review.id == first_id).first()
+        r2 = db.query(Review).filter(Review.id == last_id).first()
         if r1 and r2:
-            dup_groups.append(
+            dup_pairs.append(
                 {
                     "review_a_id": r1.id,
                     "review_a_ext": r1.external_review_id,
                     "review_b_id": r2.id,
                     "review_b_ext": r2.external_review_id,
-                    "similarity_score": sp.similarity_score,
-                    "method": sp.method,
+                    "group_count": int(cnt),
+                    "similarity_score": 1.0,
+                    "method": "normalized_duplicate",
                     "excerpt": r1.review_text[:140],
                 }
             )
 
-    reviewers = db.query(Reviewer).filter(Reviewer.total_reviews >= 2).order_by(Reviewer.suspicious_review_count.desc()).limit(10).all()
+    reviewers = (
+        db.query(Reviewer)
+        .filter(Reviewer.total_reviews >= 2)
+        .order_by(Reviewer.suspicious_review_count.desc())
+        .limit(10)
+        .all()
+    )
     unusual_reviewers = [
         {
             "id": rv.id,
@@ -102,17 +125,19 @@ def get_investigation_signals(db: Session = Depends(get_db)):
             {
                 "id": r.id,
                 "external_review_id": r.external_review_id,
-                "product_name": r.product.product_name if r.product else "Unknown",
-                "reviewer_id": r.reviewer.external_reviewer_id if r.reviewer else "Anonymous",
+                "product_name": r.product.product_name if r.product else r.product_category,
+                "reviewer_id": r.reviewer.external_reviewer_id if r.reviewer else "N/A (No reviewer_id)",
                 "rating": r.rating,
+                "original_label": r.original_label,
                 "risk_score": r.risk_score,
                 "prediction": r.prediction,
                 "review_text": r.review_text[:160],
             }
             for r in high_risk
         ],
-        "duplicate_pairs": dup_groups,
+        "duplicate_pairs": dup_pairs,
         "suspicious_reviewers": unusual_reviewers,
+        "reviewer_signals_available": db.query(Reviewer).count() > 0,
     }
 
 

@@ -1,10 +1,12 @@
-"""Reviewer behaviour and product analytics endpoints."""
+"""Reviewer behaviour and product analytics endpoints with dataset limitation guards."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.database.session import get_db
-from app.models.entities import Product, Reviewer
+from app.models.entities import Dataset, Product, Review, Reviewer
 
 router = APIRouter(tags=["Reviewers & Products"])
 
@@ -34,9 +36,48 @@ def _serialize_reviewer(rv: Reviewer) -> dict:
 
 
 @router.get("/reviewers")
-def list_reviewers(db: Session = Depends(get_db)):
-    reviewers = db.query(Reviewer).order_by(Reviewer.suspicious_review_count.desc(), Reviewer.total_reviews.desc()).all()
-    return [_serialize_reviewer(rv) for rv in reviewers]
+def list_reviewers(dataset_id: Optional[int] = Query(default=None), db: Session = Depends(get_db)):
+    """
+    Return reviewer behaviour profiles ONLY when reviewer_id metadata exists.
+    Otherwise return available=False and explain required columns without fabricating data.
+    """
+    if dataset_id is None:
+        ds = db.query(Dataset).order_by(Dataset.is_sample.asc(), Dataset.id.desc()).first()
+        dataset_id = ds.id if ds else None
+
+    if dataset_id is not None:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        if ds and not ds.has_reviewer_ids:
+            return {
+                "available": False,
+                "reason": (
+                    f"Dataset '{ds.name}' only contains (category, rating, label, text_) and does not include "
+                    "reviewer identifiers or review timestamps. Reviewer behaviour analytics are disabled to avoid fabricating data."
+                ),
+                "required_columns": ["reviewer_id", "review_date", "product_id"],
+                "items": [],
+            }
+
+    reviewers = (
+        db.query(Reviewer)
+        .order_by(Reviewer.suspicious_review_count.desc(), Reviewer.total_reviews.desc())
+        .limit(100)
+        .all()
+    )
+    if not reviewers:
+        return {
+            "available": False,
+            "reason": "No records with reviewer_id metadata are currently stored in the database.",
+            "required_columns": ["reviewer_id", "review_date"],
+            "items": [],
+        }
+
+    return {
+        "available": True,
+        "reason": None,
+        "required_columns": [],
+        "items": [_serialize_reviewer(rv) for rv in reviewers],
+    }
 
 
 @router.get("/reviewers/{reviewer_id}")
@@ -59,10 +100,10 @@ def get_reviewer_detail(reviewer_id: str, db: Session = Depends(get_db)):
             "sentiment": r.sentiment,
             "prediction": r.prediction,
             "risk_score": r.risk_score,
-            "review_date": r.review_date.isoformat(),
+            "review_date": r.review_date.isoformat() if r.review_date else None,
             "review_text": r.review_text[:200],
         }
-        for r in sorted(rv.reviews, key=lambda x: x.review_date, reverse=True)
+        for r in sorted(rv.reviews, key=lambda x: x.risk_score, reverse=True)
     ]
     return data
 
@@ -114,7 +155,7 @@ def get_product_detail(product_id: str, db: Session = Depends(get_db)):
                 "sentiment": r.sentiment,
                 "prediction": r.prediction,
                 "risk_score": r.risk_score,
-                "review_date": r.review_date.isoformat(),
+                "review_date": r.review_date.isoformat() if r.review_date else None,
                 "review_text": r.review_text[:200],
             }
             for r in sorted(p.reviews, key=lambda x: x.risk_score, reverse=True)

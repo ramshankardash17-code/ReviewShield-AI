@@ -14,7 +14,7 @@ from app.database.session import get_db
 from app.ml.graph_analysis import build_review_network
 from app.ml.prediction import get_predictor
 from app.ml.similarity import compute_pairwise_similarity_edges
-from app.models.entities import ModelRun, Review, ReviewSimilarity
+from app.models.entities import Dataset, ModelRun, Review, ReviewSimilarity
 from app.schemas.v1 import AssistantChatRequest, ReportGenerateRequest
 from app.services.report_service import generate_csv_report, generate_pdf_report
 
@@ -23,25 +23,75 @@ router = APIRouter(tags=["Network, Assistant, Reports & Models"])
 
 @router.get("/network")
 def get_network_graph(
+    dataset_id: Optional[int] = Query(default=None),
     limit: int = Query(default=80, ge=10, le=150),
     min_similarity: float = Query(default=0.80, ge=0.5, le=1.0),
     db: Session = Depends(get_db),
 ):
-    """Build and return NetworkX reviewer-review-product + similarity relationship graph."""
+    """
+    Build NetworkX reviewer-review-product graph ONLY when real reviewer_id and product_id exist.
+    Never fabricates network edges for datasets lacking entity identifiers.
+    """
+    if dataset_id is None:
+        ds = db.query(Dataset).order_by(Dataset.is_sample.asc(), Dataset.id.desc()).first()
+        dataset_id = ds.id if ds else None
+
+    if dataset_id is not None:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        if ds and (not ds.has_reviewer_ids or not ds.has_product_ids):
+            return {
+                "available": False,
+                "reason": (
+                    f"Dataset '{ds.name}' does not contain reviewer_id or product_id columns. "
+                    "Reviewer-product relationship graphs cannot be generated without fabricating entities."
+                ),
+                "required_columns": ["reviewer_id", "product_id"],
+                "nodes": [],
+                "edges": [],
+                "metrics": {
+                    "node_count": 0,
+                    "edge_count": 0,
+                    "connected_components": 0,
+                    "community_count": 0,
+                    "similarity_edge_count": 0,
+                    "top_central_nodes": [],
+                },
+            }
+
+    query = db.query(Review).options(joinedload(Review.product), joinedload(Review.reviewer))
+    if dataset_id is not None:
+        query = query.filter(Review.dataset_id == dataset_id)
+
     reviews = (
-        db.query(Review)
-        .options(joinedload(Review.product), joinedload(Review.reviewer))
+        query.filter(Review.product_id.isnot(None))
         .order_by(Review.risk_score.desc(), Review.id.desc())
         .limit(limit)
         .all()
     )
+    if not reviews:
+        return {
+            "available": False,
+            "reason": "No stored reviews contain product_id and reviewer_id metadata for network construction.",
+            "required_columns": ["reviewer_id", "product_id"],
+            "nodes": [],
+            "edges": [],
+            "metrics": {
+                "node_count": 0,
+                "edge_count": 0,
+                "connected_components": 0,
+                "community_count": 0,
+                "similarity_edge_count": 0,
+                "top_central_nodes": [],
+            },
+        }
+
     review_dicts = [
         {
             "id": r.id,
             "external_review_id": r.external_review_id,
             "product_id": r.product_id,
             "product_name": r.product.product_name if r.product else "Unknown",
-            "category": r.product.category if r.product else "General",
+            "category": r.product_category,
             "reviewer_id": r.reviewer_id,
             "external_reviewer_id": r.reviewer.external_reviewer_id if r.reviewer else None,
             "risk_score": r.risk_score,
@@ -52,7 +102,6 @@ def get_network_graph(
         for r in reviews
     ]
 
-    # Combine stored similarity rows with on-demand pairwise check for the displayed subgraph
     stored_edges = [
         {
             "review_id": s.review_id,
@@ -75,7 +124,11 @@ def get_network_graph(
             stored_edges.append(e)
             seen_pairs.add(pair)
 
-    return build_review_network(review_dicts, stored_edges, max_reviews=limit)
+    net = build_review_network(review_dicts, stored_edges, max_reviews=limit)
+    net["available"] = True
+    net["reason"] = None
+    net["required_columns"] = []
+    return net
 
 
 @router.post("/assistant/chat")
@@ -86,9 +139,13 @@ def assistant_chat(payload: AssistantChatRequest, db: Session = Depends(get_db))
 
 @router.post("/reports/generate")
 def generate_report(payload: ReportGenerateRequest, db: Session = Depends(get_db)):
-    """Generate downloadable PDF (ReportLab) or CSV investigation report from live DB records."""
+    """Generate downloadable PDF (ReportLab) or CSV investigation report from live PostgreSQL records."""
     if payload.format == "csv":
-        csv_bytes = generate_csv_report(db=db, investigation_id=payload.investigation_id)
+        csv_bytes = generate_csv_report(
+            db=db,
+            investigation_id=payload.investigation_id,
+            dataset_id=payload.dataset_id,
+        )
         return Response(
             content=csv_bytes,
             media_type="text/csv",
@@ -100,6 +157,7 @@ def generate_report(payload: ReportGenerateRequest, db: Session = Depends(get_db
         title=payload.title,
         investigation_id=payload.investigation_id,
         review_id=payload.review_id,
+        dataset_id=payload.dataset_id,
     )
     return Response(
         content=pdf_bytes,
@@ -119,14 +177,15 @@ def get_model_status():
         "moderate_max": settings.RISK_MODERATE_THRESHOLD - 1,
         "high_max": settings.RISK_HIGH_THRESHOLD - 1,
         "similarity_threshold": settings.SIMILARITY_THRESHOLD,
+        "label_mapping": settings.label_mapping_dict,
     }
     return status_info
 
 
 @router.get("/models/metrics")
 def get_model_metrics(db: Session = Depends(get_db)):
-    """Return real evaluation metrics from DB model_runs and/or evaluation_summary.json."""
-    runs = db.query(ModelRun).order_by(ModelRun.is_selected.desc(), ModelRun.created_at.desc()).all()
+    """Return real evaluation metrics from DB model_runs and evaluation_summary.json."""
+    runs = db.query(ModelRun).order_by(ModelRun.is_selected.desc(), ModelRun.id.asc()).all()
     summary_path = Path(get_settings().MODEL_PATH) / "evaluation_summary.json"
     summary_json = (
         json.loads(summary_path.read_text(encoding="utf-8"))

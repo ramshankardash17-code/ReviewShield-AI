@@ -1,4 +1,4 @@
-"""Model artifact loader and review inference service."""
+"""Model artifact loader, single-review inference, and vectorized batch scoring."""
 
 import json
 from datetime import datetime, timezone
@@ -62,28 +62,56 @@ class ModelPredictor:
             "model_version": self.bundle["model_version"],
             "dataset_name": self.bundle.get("dataset_name"),
             "feature_count": self.bundle.get("feature_count"),
+            "label_mapping": self.bundle.get("label_mapping"),
             "trained_at": self.bundle.get("trained_at"),
             "message": "Trained ML artifact loaded and ready for inference.",
         }
 
-    def _vectorize(self, texts: List[str], ratings: List[float], verified_flags: List[bool]) -> csr_matrix:
+    def _vectorize(
+        self,
+        texts: List[str],
+        ratings: List[float],
+        categories: Optional[List[str]] = None,
+        verified_flags: Optional[List[bool]] = None,
+    ) -> csr_matrix:
         vectorizer = self.bundle["vectorizer"]
         scaler = self.bundle["scaler"]
+        category_encoder = self.bundle.get("category_encoder")
+
         cleaned = [clean_review_text(t) for t in texts]
         tfidf_mat = vectorizer.transform(cleaned)
 
+        cats = categories or ["General"] * len(texts)
+        vflags = verified_flags or [False] * len(texts)
+
         num_rows = []
-        for txt, rt, vp in zip(texts, ratings, verified_flags):
+        for txt, rt, vp in zip(texts, ratings, vflags):
             feat = extract_text_and_metadata_features(txt, rating=float(rt), verified_purchase=bool(vp))
             num_rows.append(feature_dict_to_vector(feat))
         num_scaled = np.clip(scaler.transform(np.vstack(num_rows)), 0.0, 1.0)
-        return hstack([tfidf_mat, csr_matrix(num_scaled)]).tocsr()
 
-    def predict_proba_texts(self, texts: List[str], rating: float = 5.0, verified_purchase: bool = False) -> np.ndarray:
+        parts = [tfidf_mat]
+        if category_encoder is not None:
+            cat_arr = np.array([[str(c or "General").strip()] for c in cats])
+            parts.append(category_encoder.transform(cat_arr))
+        parts.append(csr_matrix(num_scaled))
+        return hstack(parts).tocsr()
+
+    def predict_proba_texts(
+        self,
+        texts: List[str],
+        rating: float = 5.0,
+        product_category: str = "General",
+        verified_purchase: bool = False,
+    ) -> np.ndarray:
         """Predict [P(Likely Genuine), P(Suspicious)] for a list of raw texts (used by LIME)."""
-        ratings = [rating] * len(texts)
-        verified = [verified_purchase] * len(texts)
-        X = self._vectorize(texts, ratings, verified)
+        n = len(texts)
+        X = self._vectorize(
+            texts,
+            ratings=[rating] * n,
+            categories=[product_category] * n,
+            verified_flags=[verified_purchase] * n,
+        )
         model = self.bundle["model"]
         if hasattr(model, "predict_proba"):
             return model.predict_proba(X)
@@ -91,13 +119,65 @@ class ModelPredictor:
         probs_pos = 1.0 / (1.0 + np.exp(-scores))
         return np.column_stack([1.0 - probs_pos, probs_pos])
 
+    def predict_batch_fast(
+        self,
+        texts: List[str],
+        ratings: List[float],
+        categories: List[str],
+    ) -> List[Dict[str, Any]]:
+        """
+        Vectorized batch inference for large CSV imports (e.g. 40,432 records).
+        Computes ML probability, risk score, predicted label, VADER sentiment, and processed text.
+        """
+        if not self.is_ready:
+            raise RuntimeError("Trained ML model artifact is not loaded.")
+
+        settings = get_settings()
+        X = self._vectorize(texts, ratings, categories, [False] * len(texts))
+        model = self.bundle["model"]
+        if hasattr(model, "predict_proba"):
+            probs = model.predict_proba(X)[:, 1]
+        else:
+            scores = model.decision_function(X)
+            probs = 1.0 / (1.0 + np.exp(-scores))
+
+        results: List[Dict[str, Any]] = []
+        for idx, (txt, rt, prob) in enumerate(zip(texts, ratings, probs)):
+            prob_f = float(prob)
+            feat = extract_text_and_metadata_features(txt, rating=float(rt), verified_purchase=False)
+            exclam = int(feat["exclamation_count"])
+            caps = float(feat["capitalization_ratio"])
+            promo = int(feat["promotional_phrase_count"])
+
+            # Bounded linguistic cues without inventing unavailable reviewer/similarity fields
+            ling_boost = min(20.0, (promo * 6.0) + (4.0 if exclam >= 3 or caps >= 0.25 else 0.0))
+            risk_score = round(min(100.0, max(0.0, prob_f * 85.0 + ling_boost)), 1)
+            prediction = (
+                "Suspicious"
+                if prob_f >= 0.50 or risk_score >= settings.RISK_MODERATE_THRESHOLD
+                else "Likely Genuine"
+            )
+            results.append(
+                {
+                    "processed_text": feat["processed_text"],
+                    "sentiment": feat["sentiment_label"],
+                    "sentiment_score": feat["sentiment_compound"],
+                    "prediction": prediction,
+                    "model_probability": round(prob_f, 4),
+                    "risk_score": risk_score,
+                    "model_version": self.bundle["model_version"],
+                }
+            )
+        return results
+
     def _compute_feature_contributions(self, X_row: csr_matrix, top_k: int = 8) -> List[Dict[str, Any]]:
-        """Extract top linear coefficient or tree-weighted feature contributions for this row."""
+        """Extract top linear coefficient feature contributions for a scored review."""
         model = self.bundle["model"]
         vectorizer = self.bundle["vectorizer"]
         num_names = self.bundle["numeric_feature_names"]
+        cat_names = self.bundle.get("category_feature_names", [])
         vocab_names = list(vectorizer.get_feature_names_out())
-        all_names = vocab_names + list(num_names)
+        all_names = vocab_names + list(cat_names) + list(num_names)
 
         coefs = None
         if hasattr(model, "coef_"):
@@ -124,7 +204,7 @@ class ModelPredictor:
                 "direction": "increases_risk" if contributions[i] > 0 else "decreases_risk",
             }
             for i in sorted_idx
-            if abs(contributions[i]) > 1e-4
+            if i < len(all_names) and abs(contributions[i]) > 1e-4
         ]
 
     @staticmethod
@@ -147,16 +227,13 @@ class ModelPredictor:
         self,
         review_text: str,
         rating: float = 5.0,
+        product_category: str = "General",
         verified_purchase: bool = False,
         similarity_matches: Optional[List[Dict[str, Any]]] = None,
         reviewer_behaviour: Optional[Dict[str, Any]] = None,
         run_lime: bool = True,
     ) -> Dict[str, Any]:
-        """
-        Run full preprocessing, feature extraction, ML probability inference,
-        composite risk scoring (0-100), and explainability for a single review.
-        Raises RuntimeError if ML artifact is not trained (never fabricates predictions).
-        """
+        """Run preprocessing, category + text + numeric vectorization, ML inference, and explainability."""
         if not self.is_ready:
             raise RuntimeError("ML model artifact is not trained or loaded.")
 
@@ -166,7 +243,7 @@ class ModelPredictor:
             rating=rating,
             verified_purchase=verified_purchase,
         )
-        X = self._vectorize([review_text], [rating], [verified_purchase])
+        X = self._vectorize([review_text], [rating], [product_category], [verified_purchase])
         model = self.bundle["model"]
         if hasattr(model, "predict_proba"):
             prob_suspicious = float(model.predict_proba(X)[0, 1])
@@ -180,8 +257,7 @@ class ModelPredictor:
             reviewer_behaviour=reviewer_behaviour,
         )
 
-        # Combine calibrated ML probability with observable similarity, behavioural, and linguistic indicators
-        sim_boost = 22.0 if similarity_matches else 0.0
+        sim_boost = 20.0 if similarity_matches else 0.0
         behav_boost = 0.0
         if reviewer_behaviour and reviewer_behaviour.get("history_available"):
             if (reviewer_behaviour.get("review_frequency_per_day") or 0.0) >= 3.0:
@@ -189,18 +265,20 @@ class ModelPredictor:
             if int(reviewer_behaviour.get("duplicate_review_count", 0)) > 0:
                 behav_boost += 12.0
 
-        # Non-similarity deterministic linguistic indicators (e.g., promo templates, caps bursts)
         ling_impact = sum(
             float(f.get("impact", 0.0))
             for f in indicators.get("risk_increasing", [])
             if "similarity" not in f.get("factor", "").lower()
         )
-        ling_boost = min(40.0, ling_impact * 65.0)
+        ling_boost = min(30.0, ling_impact * 45.0)
 
-        ml_component = prob_suspicious * 75.0
-        composite = ml_component + sim_boost + behav_boost + ling_boost
+        composite = prob_suspicious * 85.0 + sim_boost + behav_boost + ling_boost
         risk_score = round(min(100.0, max(0.0, composite)), 1)
-        prediction_label = "Suspicious" if risk_score >= settings.RISK_MODERATE_THRESHOLD or prob_suspicious >= 0.55 else "Likely Genuine"
+        prediction_label = (
+            "Suspicious"
+            if prob_suspicious >= 0.50 or risk_score >= settings.RISK_MODERATE_THRESHOLD
+            else "Likely Genuine"
+        )
 
         dist_from_boundary = abs(prob_suspicious - 0.5)
         if dist_from_boundary >= 0.30:
@@ -214,7 +292,12 @@ class ModelPredictor:
         lime_weights = (
             compute_lime_text_weights(
                 review_text,
-                lambda texts: self.predict_proba_texts(texts, rating=rating, verified_purchase=verified_purchase),
+                lambda texts: self.predict_proba_texts(
+                    texts,
+                    rating=rating,
+                    product_category=product_category,
+                    verified_purchase=verified_purchase,
+                ),
             )
             if run_lime
             else []
@@ -252,6 +335,7 @@ class ModelPredictor:
                 "promotional_phrase_count": int(features["promotional_phrase_count"]),
                 "first_person_ratio": features["first_person_ratio"],
                 "rating_sentiment_mismatch": features["rating_sentiment_mismatch"],
+                "product_category": product_category,
             },
             "explanation_summary": explanation["summary"],
             "explanation_details": explanation,

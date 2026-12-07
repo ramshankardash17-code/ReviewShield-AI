@@ -1,6 +1,8 @@
-"""Core review ingestion, scoring, reviewer aggregation, and chunked CSV bulk processing."""
+"""Core review ingestion, scoring, dataset registration, and chunked CSV bulk processing."""
 
+from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
@@ -8,11 +10,12 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.logging import logger
 from app.ml.feature_engineering import compute_reviewer_behaviour_features
 from app.ml.prediction import get_predictor
-from app.ml.preprocessing import clean_review_text, normalize_review_date
+from app.ml.preprocessing import clean_review_text, normalize_review_date, text_fingerprint
 from app.ml.similarity import find_similar_reviews_for_target
-from app.models.entities import Batch, Product, Review, Reviewer, ReviewSimilarity
+from app.models.entities import Batch, Dataset, Product, Review, Reviewer, ReviewSimilarity
 
 
 def get_or_create_product(
@@ -20,7 +23,7 @@ def get_or_create_product(
     external_product_id: str,
     product_name: Optional[str] = None,
     category: Optional[str] = None,
-    dataset_source: str = "manual_input",
+    dataset_source: str = "manual_analysis",
     is_sample: bool = False,
 ) -> Product:
     ext_id = external_product_id.strip()
@@ -41,7 +44,7 @@ def get_or_create_product(
 def get_or_create_reviewer(
     db: Session,
     external_reviewer_id: str,
-    dataset_source: str = "manual_input",
+    dataset_source: str = "manual_analysis",
     is_sample: bool = False,
 ) -> Reviewer:
     ext_id = external_reviewer_id.strip()
@@ -80,8 +83,10 @@ def refresh_reviewer_stats(db: Session, reviewer: Optional[Reviewer]) -> Dict[st
     return behav
 
 
-def refresh_product_stats(db: Session, product: Product) -> None:
+def refresh_product_stats(db: Session, product: Optional[Product]) -> None:
     """Recompute product aggregate metrics from persisted reviews."""
+    if product is None:
+        return
     revs = db.query(Review).filter(Review.product_id == product.id).all()
     product.total_reviews = len(revs)
     product.average_rating = round(sum(r.rating for r in revs) / len(revs), 2) if revs else 0.0
@@ -92,34 +97,42 @@ def analyze_and_persist_review(
     db: Session,
     review_text: str,
     rating: float,
-    external_product_id: str,
+    product_category: str = "General",
+    external_product_id: Optional[str] = None,
     product_name: Optional[str] = None,
-    category: Optional[str] = None,
     external_reviewer_id: Optional[str] = None,
     external_review_id: Optional[str] = None,
     review_date: Optional[datetime] = None,
-    verified_purchase: bool = False,
+    verified_purchase: Optional[bool] = None,
     helpful_votes: int = 0,
     batch_id: Optional[int] = None,
+    dataset_id: Optional[int] = None,
     dataset_source: str = "manual_analysis",
     is_sample: bool = False,
-    ground_truth_label: Optional[str] = None,
+    original_label: Optional[str] = None,
     run_lime: bool = True,
     candidate_corpus: Optional[List[Tuple[int, str]]] = None,
 ) -> Review:
-    """Run ML + similarity + sentiment + explainability and persist the review and links."""
+    """
+    Run ML + similarity + sentiment + explainability and persist the review.
+    Never invents product_id, reviewer_id, or review_date when not supplied.
+    """
     predictor = get_predictor()
     if not predictor.is_ready:
         raise RuntimeError("Trained ML model is unavailable. Run scripts/train_models.py first.")
 
     settings = get_settings()
-    product = get_or_create_product(
-        db,
-        external_product_id=external_product_id,
-        product_name=product_name,
-        category=category,
-        dataset_source=dataset_source,
-        is_sample=is_sample,
+    product = (
+        get_or_create_product(
+            db,
+            external_product_id=external_product_id,
+            product_name=product_name,
+            category=product_category,
+            dataset_source=dataset_source,
+            is_sample=is_sample,
+        )
+        if external_product_id and external_product_id.strip()
+        else None
     )
     reviewer = (
         get_or_create_reviewer(
@@ -133,16 +146,13 @@ def analyze_and_persist_review(
     )
 
     ext_rev_id = (external_review_id or f"REV-{uuid.uuid4().hex[:10].upper()}").strip()
-    dt = review_date or datetime.now(timezone.utc)
-
-    # Gather prior reviewer history if available
     existing_behav = refresh_reviewer_stats(db, reviewer) if reviewer else None
 
     if candidate_corpus is None:
         recent_rows = (
             db.query(Review.id, Review.review_text)
             .order_by(Review.id.desc())
-            .limit(400)
+            .limit(300)
             .all()
         )
         candidate_corpus = [(row.id, row.review_text) for row in recent_rows]
@@ -157,34 +167,42 @@ def analyze_and_persist_review(
     result = predictor.analyze_review(
         review_text=review_text,
         rating=float(rating),
-        verified_purchase=bool(verified_purchase),
+        product_category=product_category or "General",
+        verified_purchase=bool(verified_purchase) if verified_purchase is not None else False,
         similarity_matches=sim_matches,
         reviewer_behaviour=existing_behav,
         run_lime=run_lime,
     )
 
+    fp = text_fingerprint(review_text)
+    is_dup = bool(sim_matches and sim_matches[0]["similarity_score"] >= 0.99)
+
     review = Review(
         external_review_id=ext_rev_id,
+        dataset_id=dataset_id,
         reviewer_id=reviewer.id if reviewer else None,
-        product_id=product.id,
+        product_id=product.id if product else None,
         batch_id=batch_id,
+        product_category=(product_category or "General").strip(),
         review_text=review_text.strip(),
         processed_text=result["processed_text"],
         rating=float(rating),
-        review_date=dt,
-        verified_purchase=bool(verified_purchase),
+        review_date=review_date,
+        verified_purchase=verified_purchase,
         helpful_votes=int(helpful_votes),
         sentiment=result["sentiment"],
         sentiment_score=result["sentiment_score"],
+        original_label=original_label,
         prediction=result["prediction"],
         risk_score=result["risk_score"],
         model_probability=result["model_probability"],
         model_version=result["model_version"],
         explanation_summary=result["explanation_summary"],
         explanation_details=result["explanation_details"],
+        is_duplicate=is_dup,
+        duplicate_group_id=fp[:16] if is_dup else None,
         dataset_source=dataset_source,
         is_sample=is_sample,
-        ground_truth_label=ground_truth_label,
     )
     db.add(review)
     db.flush()
@@ -204,11 +222,15 @@ def analyze_and_persist_review(
     return review
 
 
-def _parse_bool(val: Any) -> bool:
-    if isinstance(val, bool):
-        return val
+def _parse_bool_optional(val: Any) -> Optional[bool]:
+    if val is None or str(val).strip() == "":
+        return None
     s = str(val).strip().lower()
-    return s in {"1", "true", "yes", "y", "verified"}
+    if s in {"1", "true", "yes", "y", "verified"}:
+        return True
+    if s in {"0", "false", "no", "n"}:
+        return False
+    return None
 
 
 def process_csv_upload_in_chunks(
@@ -217,23 +239,57 @@ def process_csv_upload_in_chunks(
     filename: str,
     dataset_name: str,
     column_mapping: Optional[Dict[str, str]] = None,
-    chunk_size: int = 100,
+    label_mapping: Optional[Dict[str, str]] = None,
+    chunk_size: int = 500,
 ) -> Batch:
     """
-    Process an uploaded CSV file in chunks for memory efficiency on Render free tier.
-    Validates rows, reports exact row failures, detects duplicates, and persists valid rows.
+    Process an uploaded CSV file in memory-safe chunks, creating a Dataset record
+    and preserving duplicate text records (flagged via is_duplicate) without deleting them
+    and without fabricating missing reviewer_id, product_id, or review_date columns.
     """
+    settings = get_settings()
     predictor = get_predictor()
     if not predictor.is_ready:
         raise RuntimeError("Trained ML model is unavailable. Run scripts/train_models.py first.")
 
     mapping = {k.strip(): v.strip() for k, v in (column_mapping or {}).items() if v and v.strip()}
-    # Invert mapping if user provided {canonical: csv_col} -> rename csv_col -> canonical
-    rename_map = {csv_col: canon for canon, csv_col in mapping.items()}
+    rename_map = {csv_col.lower().replace(" ", "_"): canon for canon, csv_col in mapping.items()}
+    lbl_map = label_mapping or settings.label_mapping_dict
+
+    # Inspect header to detect genuine schema capabilities
+    head_df = pd.read_csv(file_path, nrows=5, dtype=str, keep_default_na=False)
+    norm_cols = [str(c).strip().lower().replace(" ", "_") for c in head_df.columns]
+    mapped_cols = {rename_map.get(c, c) for c in norm_cols}
+
+    has_reviewer_ids = "reviewer_id" in mapped_cols
+    has_product_ids = "product_id" in mapped_cols
+    has_timestamps = "review_date" in mapped_cols
+    has_verified = "verified_purchase" in mapped_cols
+    has_orig_labels = ("original_label" in mapped_cols) or ("label" in mapped_cols)
+
+    ds_name = (dataset_name.strip() or Path(filename).stem).strip()
+    unique_ds_name = ds_name
+    if db.query(Dataset).filter(Dataset.name == unique_ds_name).first():
+        unique_ds_name = f"{ds_name}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+
+    dataset = Dataset(
+        name=unique_ds_name,
+        source_filename=filename,
+        has_reviewer_ids=has_reviewer_ids,
+        has_product_ids=has_product_ids,
+        has_timestamps=has_timestamps,
+        has_verified_purchase=has_verified,
+        has_original_labels=has_orig_labels,
+        label_mapping=lbl_map,
+        is_sample=False,
+    )
+    db.add(dataset)
+    db.flush()
 
     batch = Batch(
+        dataset_id=dataset.id,
         filename=filename,
-        dataset_name=dataset_name.strip() or filename,
+        dataset_name=unique_ds_name,
         status="processing",
     )
     db.add(batch)
@@ -246,24 +302,16 @@ def process_csv_upload_in_chunks(
     suspicious_count = 0
     errors: List[Dict[str, Any]] = []
 
-    existing_ext_ids = {
-        row[0] for row in db.query(Review.external_review_id).all()
-    }
-    recent_rows = db.query(Review.id, Review.review_text).order_by(Review.id.desc()).limit(300).all()
-    candidate_corpus = [(r.id, r.review_text) for r in recent_rows]
-
-    seen_in_file_ids = set()
-    seen_texts = {clean_review_text(t) for _, t in candidate_corpus}
+    seen_fps: Counter = Counter()
 
     try:
         for chunk_df in pd.read_csv(file_path, chunksize=chunk_size, dtype=str, keep_default_na=False):
-            # Normalize column names
             chunk_df.columns = [str(c).strip().lower().replace(" ", "_") for c in chunk_df.columns]
             if rename_map:
-                norm_rename = {k.strip().lower().replace(" ", "_"): v for k, v in rename_map.items()}
-                chunk_df = chunk_df.rename(columns=norm_rename)
+                chunk_df = chunk_df.rename(columns=rename_map)
 
-            for idx, row in chunk_df.iterrows():
+            valid_records: List[Dict[str, Any]] = []
+            for _, row in chunk_df.iterrows():
                 total_rows += 1
                 row_num = total_rows
 
@@ -283,71 +331,149 @@ def process_csv_upload_in_chunks(
                     errors.append({"row": row_num, "reason": f"Invalid rating '{raw_rating}' (expected 1.0-5.0)"})
                     continue
 
-                dt, date_err = normalize_review_date(row.get("review_date"))
-                if date_err is not None:
-                    failed_rows += 1
-                    errors.append({"row": row_num, "reason": date_err})
-                    continue
+                dt = None
+                if has_timestamps and str(row.get("review_date", "")).strip():
+                    dt, date_err = normalize_review_date(row.get("review_date"))
+                    if date_err is not None:
+                        failed_rows += 1
+                        errors.append({"row": row_num, "reason": date_err})
+                        continue
 
+                category = str(row.get("product_category") or row.get("category") or "General").strip() or "General"
+                orig_label = str(row.get("original_label") or row.get("label") or "").strip().upper() or None
                 ext_rev_id = str(row.get("review_id") or row.get("external_review_id") or "").strip()
                 if not ext_rev_id:
-                    ext_rev_id = f"BATCH-{batch.id}-{row_num:05d}"
+                    ext_rev_id = f"DS{dataset.id}-{row_num:06d}"
 
-                if ext_rev_id in existing_ext_ids or ext_rev_id in seen_in_file_ids:
-                    duplicate_rows += 1
-                    errors.append({"row": row_num, "reason": f"Duplicate review_id '{ext_rev_id}' skipped"})
-                    continue
-
-                cleaned = clean_review_text(raw_text)
-                if cleaned in seen_texts:
-                    duplicate_rows += 1
-
-                category = str(row.get("category") or "General").strip()
-                ext_prod_id = str(row.get("product_id") or f"CAT-{category.upper()}").strip()
-                prod_name = str(row.get("product_name") or category).strip()
+                ext_prod_id = str(row.get("product_id") or "").strip() or None
+                prod_name = str(row.get("product_name") or ext_prod_id or "").strip() or None
                 ext_reviewer_id = str(row.get("reviewer_id") or "").strip() or None
-                gt_label = str(row.get("label") or "").strip() or None
-                verified = _parse_bool(row.get("verified_purchase", False))
+                verified = _parse_bool_optional(row.get("verified_purchase"))
                 try:
                     helpful = int(float(row.get("helpful_votes") or 0))
                 except ValueError:
                     helpful = 0
 
-                review = analyze_and_persist_review(
-                    db=db,
-                    review_text=raw_text,
-                    rating=rating,
-                    external_product_id=ext_prod_id,
-                    product_name=prod_name,
-                    category=category,
-                    external_reviewer_id=ext_reviewer_id,
-                    external_review_id=ext_rev_id,
-                    review_date=dt,
-                    verified_purchase=verified,
-                    helpful_votes=helpful,
-                    batch_id=batch.id,
-                    dataset_source=batch.dataset_name,
-                    is_sample=False,
-                    ground_truth_label=gt_label,
-                    run_lime=False,  # Keep bulk chunk processing fast on free CPU
-                    candidate_corpus=candidate_corpus,
+                fp = text_fingerprint(raw_text)
+                seen_fps[fp] += 1
+                is_dup = seen_fps[fp] > 1
+                if is_dup:
+                    duplicate_rows += 1
+
+                valid_records.append(
+                    {
+                        "external_review_id": ext_rev_id,
+                        "dataset_id": dataset.id,
+                        "batch_id": batch.id,
+                        "product_category": category,
+                        "review_text": raw_text,
+                        "rating": rating,
+                        "review_date": dt,
+                        "verified_purchase": verified,
+                        "helpful_votes": helpful,
+                        "original_label": orig_label,
+                        "is_duplicate": is_dup,
+                        "duplicate_group_id": fp[:16],
+                        "ext_prod_id": ext_prod_id,
+                        "prod_name": prod_name,
+                        "ext_reviewer_id": ext_reviewer_id,
+                        "dataset_source": unique_ds_name,
+                        "is_sample": False,
+                    }
                 )
 
-                seen_in_file_ids.add(ext_rev_id)
-                existing_ext_ids.add(ext_rev_id)
-                seen_texts.add(cleaned)
-                candidate_corpus.append((review.id, review.review_text))
+            if not valid_records:
+                continue
+
+            # Vectorized scoring for the chunk
+            scored = predictor.predict_batch_fast(
+                texts=[r["review_text"] for r in valid_records],
+                ratings=[r["rating"] for r in valid_records],
+                categories=[r["product_category"] for r in valid_records],
+            )
+
+            product_cache: Dict[str, int] = {}
+            reviewer_cache: Dict[str, int] = {}
+            mappings_to_insert: List[Dict[str, Any]] = []
+
+            for rec, pred in zip(valid_records, scored):
+                pid = None
+                if rec["ext_prod_id"]:
+                    if rec["ext_prod_id"] not in product_cache:
+                        p = get_or_create_product(
+                            db,
+                            external_product_id=rec["ext_prod_id"],
+                            product_name=rec["prod_name"],
+                            category=rec["product_category"],
+                            dataset_source=unique_ds_name,
+                        )
+                        product_cache[rec["ext_prod_id"]] = p.id
+                    pid = product_cache[rec["ext_prod_id"]]
+
+                rid = None
+                if rec["ext_reviewer_id"]:
+                    if rec["ext_reviewer_id"] not in reviewer_cache:
+                        rv = get_or_create_reviewer(
+                            db,
+                            external_reviewer_id=rec["ext_reviewer_id"],
+                            dataset_source=unique_ds_name,
+                        )
+                        reviewer_cache[rec["ext_reviewer_id"]] = rv.id
+                    rid = reviewer_cache[rec["ext_reviewer_id"]]
+
+                mappings_to_insert.append(
+                    {
+                        "external_review_id": rec["external_review_id"],
+                        "dataset_id": dataset.id,
+                        "reviewer_id": rid,
+                        "product_id": pid,
+                        "batch_id": batch.id,
+                        "product_category": rec["product_category"],
+                        "review_text": rec["review_text"],
+                        "processed_text": pred["processed_text"],
+                        "rating": rec["rating"],
+                        "review_date": rec["review_date"],
+                        "verified_purchase": rec["verified_purchase"],
+                        "helpful_votes": rec["helpful_votes"],
+                        "sentiment": pred["sentiment"],
+                        "sentiment_score": pred["sentiment_score"],
+                        "original_label": rec["original_label"],
+                        "prediction": pred["prediction"],
+                        "risk_score": pred["risk_score"],
+                        "model_probability": pred["model_probability"],
+                        "model_version": pred["model_version"],
+                        "explanation_summary": (
+                            f"Predicted {pred['prediction']} (risk {pred['risk_score']}/100, probability {pred['model_probability']:.2f}) "
+                            f"for {rec['product_category']} ({rec['rating']}★)."
+                        ),
+                        "is_duplicate": rec["is_duplicate"],
+                        "duplicate_group_id": rec["duplicate_group_id"],
+                        "dataset_source": unique_ds_name,
+                        "is_sample": False,
+                        "created_at": datetime.now(timezone.utc),
+                    }
+                )
                 processed_rows += 1
-                if review.prediction == "Suspicious":
+                if pred["prediction"] == "Suspicious":
                     suspicious_count += 1
 
+            db.bulk_insert_mappings(Review, mappings_to_insert)
             db.commit()
+
+            for pid in set(product_cache.values()):
+                refresh_product_stats(db, db.query(Product).filter(Product.id == pid).first())
+            for rid in set(reviewer_cache.values()):
+                refresh_reviewer_stats(db, db.query(Reviewer).filter(Reviewer.id == rid).first())
+            db.commit()
+
     except Exception as exc:
         batch.status = "failed"
         batch.error_details = errors[:50] + [{"row": 0, "reason": f"CSV parsing error: {str(exc)}"}]
         db.commit()
         raise
 
+    dataset.total_records = processed_rows
+    dataset.duplicate_count = duplicate_rows
     batch.total_rows = total_rows
     batch.processed_rows = processed_rows
     batch.failed_rows = failed_rows
@@ -358,3 +484,48 @@ def process_csv_upload_in_chunks(
     db.commit()
     db.refresh(batch)
     return batch
+
+
+def import_actual_dataset_csv(
+    db: Session,
+    csv_path: Path,
+    dataset_name: str = "Fake Reviews Dataset (40,432)",
+    replace_existing: bool = True,
+) -> Dataset:
+    """
+    Import all records from datasets/fake reviews dataset.csv into PostgreSQL
+    under a registered Dataset record, preserving duplicates and original labels
+    without fabricating reviewer_id, product_id, or review_date.
+    """
+    if replace_existing:
+        logger.info("Clearing prior datasets/reviews/demo records before importing actual dataset...")
+        db.query(ReviewSimilarity).delete()
+        db.query(Review).delete()
+        db.query(Batch).delete()
+        db.query(Dataset).delete()
+        db.query(Reviewer).delete()
+        db.query(Product).delete()
+        db.commit()
+
+    batch = process_csv_upload_in_chunks(
+        db=db,
+        file_path=str(csv_path),
+        filename=csv_path.name,
+        dataset_name=dataset_name,
+        column_mapping={
+            "product_category": "category",
+            "rating": "rating",
+            "original_label": "label",
+            "review_text": "text_",
+        },
+        chunk_size=2000,
+    )
+    dataset = db.query(Dataset).filter(Dataset.id == batch.dataset_id).first()
+    logger.info(
+        "Imported actual dataset '%s': %d rows (%d duplicates flagged, %d suspicious predicted).",
+        dataset.name,
+        dataset.total_records,
+        dataset.duplicate_count,
+        batch.suspicious_count,
+    )
+    return dataset

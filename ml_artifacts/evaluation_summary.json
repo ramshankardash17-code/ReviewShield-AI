@@ -1,130 +1,278 @@
 {
-  "dataset_name": "mexwell/fake-reviews-dataset (Kaggle)",
-  "total_deduplicated_rows": 40390,
-  "selected_model": "Calibrated Linear SVM",
-  "model_version": "v1.0-calibrated_linear_svm",
-  "selection_rationale": "Selected Calibrated Linear SVM based on highest F1-score (0.9546) and PR-AUC (0.9906) on deduplicated stratified holdout, with compact memory footprint suitable for Render free-tier deployment.",
+  "dataset_name": "datasets/fake reviews dataset.csv (mexwell/fake-reviews-dataset)",
+  "total_records": 40432,
+  "missing_values_detected": {
+    "product_category": 0,
+    "rating": 0,
+    "original_label": 0,
+    "review_text": 0
+  },
+  "duplicate_text_records_preserved": 46,
+  "label_distribution": {
+    "CG": 20216,
+    "OR": 20216
+  },
+  "rating_distribution": {
+    "1.0": 2155,
+    "2.0": 1967,
+    "3.0": 3786,
+    "4.0": 7965,
+    "5.0": 24559
+  },
+  "category_distribution": {
+    "Kindle_Store_5": 4730,
+    "Books_5": 4370,
+    "Pet_Supplies_5": 4254,
+    "Home_and_Kitchen_5": 4056,
+    "Electronics_5": 3988,
+    "Sports_and_Outdoors_5": 3946,
+    "Tools_and_Home_Improvement_5": 3858,
+    "Clothing_Shoes_and_Jewelry_5": 3848,
+    "Toys_and_Games_5": 3794,
+    "Movies_and_TV_5": 3588
+  },
+  "label_mapping": {
+    "CG": "Suspicious",
+    "OR": "Likely Genuine"
+  },
+  "selected_model": "Logistic Regression",
+  "model_version": "v2.0-logistic_regression",
+  "selection_rationale": "Selected Logistic Regression based on highest test F1-score (0.9439), PR-AUC (0.9867), and 3-fold group CV F1 (0.9408), using group-aware splitting by normalized text fingerprint so duplicate records never leak across splits.",
   "cross_category_generalization": {
     "held_out_categories": [
-      "Clothing_Shoes_and_Jewelry_5",
+      "Kindle_Store_5",
       "Tools_and_Home_Improvement_5"
     ],
     "metrics": {
-      "accuracy": 0.9309,
-      "precision": 0.9232,
-      "recall": 0.94,
-      "f1": 0.9315,
-      "roc_auc": 0.9797,
-      "pr_auc": 0.9799,
-      "confusion_matrix": [
-        [
-          3552,
-          301
-        ],
-        [
-          231,
-          3617
-        ]
-      ]
+      "accuracy": 0.9293,
+      "precision": 0.9668,
+      "recall": 0.8891,
+      "f1": 0.9264,
+      "roc_auc": 0.9853,
+      "pr_auc": 0.9859
     }
   },
   "models": [
     {
       "model_name": "Logistic Regression",
       "metrics": {
-        "accuracy": 0.9475,
-        "precision": 0.9522,
-        "recall": 0.9423,
-        "f1": 0.9472,
-        "roc_auc": 0.9885,
-        "pr_auc": 0.9891,
+        "accuracy": 0.9442,
+        "precision": 0.9501,
+        "recall": 0.9377,
+        "f1": 0.9439,
+        "roc_auc": 0.9855,
+        "pr_auc": 0.9867,
         "confusion_matrix": [
           [
-            3852,
-            191
+            3845,
+            199
           ],
           [
-            233,
-            3802
+            252,
+            3791
           ]
         ],
-        "split_strategy": "stratified_80_20_deduplicated",
-        "train_samples": 32312,
-        "test_samples": 8078
+        "classification_report": {
+          "OR (Likely Genuine)": {
+            "precision": 0.9384915792042958,
+            "recall": 0.9507912957467853,
+            "f1-score": 0.9446014003193711,
+            "support": 4044.0
+          },
+          "CG (Suspicious)": {
+            "precision": 0.950125313283208,
+            "recall": 0.9376700469948058,
+            "f1-score": 0.9438565915598157,
+            "support": 4043.0
+          },
+          "accuracy": 0.9442314826264375,
+          "macro avg": {
+            "precision": 0.9443084462437519,
+            "recall": 0.9442306713707955,
+            "f1-score": 0.9442289959395934,
+            "support": 8087.0
+          },
+          "weighted avg": {
+            "precision": 0.9443077269576089,
+            "recall": 0.9442314826264375,
+            "f1-score": 0.9442290419893498,
+            "support": 8087.0
+          }
+        },
+        "cv_f1_mean": 0.9408,
+        "cv_f1_std": 0.0004,
+        "cv_roc_auc_mean": 0.9855,
+        "split_strategy": "stratified_group_80_20_by_text_fingerprint",
+        "cv_strategy": "3-fold StratifiedGroupKFold",
+        "train_samples": 32345,
+        "test_samples": 8087
       }
     },
     {
       "model_name": "Multinomial Naive Bayes",
       "metrics": {
-        "accuracy": 0.8954,
-        "precision": 0.8936,
-        "recall": 0.8974,
-        "f1": 0.8955,
-        "roc_auc": 0.9667,
-        "pr_auc": 0.9691,
+        "accuracy": 0.8998,
+        "precision": 0.9,
+        "recall": 0.8996,
+        "f1": 0.8998,
+        "roc_auc": 0.9666,
+        "pr_auc": 0.9695,
         "confusion_matrix": [
           [
-            3612,
-            431
+            3640,
+            404
           ],
           [
-            414,
-            3621
+            406,
+            3637
           ]
         ],
-        "split_strategy": "stratified_80_20_deduplicated",
-        "train_samples": 32312,
-        "test_samples": 8078
+        "classification_report": {
+          "OR (Likely Genuine)": {
+            "precision": 0.8996539792387543,
+            "recall": 0.9000989119683481,
+            "f1-score": 0.899876390605686,
+            "support": 4044.0
+          },
+          "CG (Suspicious)": {
+            "precision": 0.9000247463499134,
+            "recall": 0.8995795201582983,
+            "f1-score": 0.8998020781791193,
+            "support": 4043.0
+          },
+          "accuracy": 0.8998392481760851,
+          "macro avg": {
+            "precision": 0.8998393627943339,
+            "recall": 0.8998392160633233,
+            "f1-score": 0.8998392343924027,
+            "support": 8087.0
+          },
+          "weighted avg": {
+            "precision": 0.8998393398706841,
+            "recall": 0.8998392481760851,
+            "f1-score": 0.8998392389869635,
+            "support": 8087.0
+          }
+        },
+        "cv_f1_mean": 0.8974,
+        "cv_f1_std": 0.0016,
+        "cv_roc_auc_mean": 0.9654,
+        "split_strategy": "stratified_group_80_20_by_text_fingerprint",
+        "cv_strategy": "3-fold StratifiedGroupKFold",
+        "train_samples": 32345,
+        "test_samples": 8087
       }
     },
     {
       "model_name": "Random Forest",
       "metrics": {
-        "accuracy": 0.9062,
-        "precision": 0.9401,
-        "recall": 0.8674,
-        "f1": 0.9023,
-        "roc_auc": 0.9731,
-        "pr_auc": 0.9748,
+        "accuracy": 0.9039,
+        "precision": 0.9411,
+        "recall": 0.8617,
+        "f1": 0.8997,
+        "roc_auc": 0.9711,
+        "pr_auc": 0.9736,
         "confusion_matrix": [
           [
-            3820,
-            223
+            3826,
+            218
           ],
           [
-            535,
-            3500
+            559,
+            3484
           ]
         ],
-        "split_strategy": "stratified_80_20_deduplicated",
-        "train_samples": 32312,
-        "test_samples": 8078
+        "classification_report": {
+          "OR (Likely Genuine)": {
+            "precision": 0.8725199543899658,
+            "recall": 0.9460929772502473,
+            "f1-score": 0.9078182465298374,
+            "support": 4044.0
+          },
+          "CG (Suspicious)": {
+            "precision": 0.9411129119394922,
+            "recall": 0.8617363344051447,
+            "f1-score": 0.8996772111039381,
+            "support": 4043.0
+          },
+          "accuracy": 0.9039198713985409,
+          "macro avg": {
+            "precision": 0.906816433164729,
+            "recall": 0.903914655827696,
+            "f1-score": 0.9037477288168878,
+            "support": 8087.0
+          },
+          "weighted avg": {
+            "precision": 0.9068121922251006,
+            "recall": 0.9039198713985409,
+            "f1-score": 0.9037482321577698,
+            "support": 8087.0
+          }
+        },
+        "cv_f1_mean": 0.8979,
+        "cv_f1_std": 0.0023,
+        "cv_roc_auc_mean": 0.971,
+        "split_strategy": "stratified_group_80_20_by_text_fingerprint",
+        "cv_strategy": "3-fold StratifiedGroupKFold",
+        "train_samples": 32345,
+        "test_samples": 8087
       }
     },
     {
       "model_name": "Calibrated Linear SVM",
       "metrics": {
-        "accuracy": 0.9547,
-        "precision": 0.9556,
-        "recall": 0.9537,
-        "f1": 0.9546,
-        "roc_auc": 0.9902,
-        "pr_auc": 0.9906,
+        "accuracy": 0.9385,
+        "precision": 0.9178,
+        "recall": 0.9634,
+        "f1": 0.94,
+        "roc_auc": 0.9873,
+        "pr_auc": 0.9878,
         "confusion_matrix": [
           [
-            3864,
-            179
+            3695,
+            349
           ],
           [
-            187,
-            3848
+            148,
+            3895
           ]
         ],
-        "split_strategy": "stratified_80_20_deduplicated",
-        "train_samples": 32312,
-        "test_samples": 8078
+        "classification_report": {
+          "OR (Likely Genuine)": {
+            "precision": 0.961488420504814,
+            "recall": 0.9136993076162215,
+            "f1-score": 0.9369849118803094,
+            "support": 4044.0
+          },
+          "CG (Suspicious)": {
+            "precision": 0.9177662582469368,
+            "recall": 0.9633935196636161,
+            "f1-score": 0.9400265476046821,
+            "support": 4043.0
+          },
+          "accuracy": 0.9385433411648324,
+          "macro avg": {
+            "precision": 0.9396273393758754,
+            "recall": 0.9385464136399189,
+            "f1-score": 0.9385057297424957,
+            "support": 8087.0
+          },
+          "weighted avg": {
+            "precision": 0.9396300426133094,
+            "recall": 0.9385433411648324,
+            "f1-score": 0.938505541685384,
+            "support": 8087.0
+          }
+        },
+        "cv_f1_mean": 0.9394,
+        "cv_f1_std": 0.001,
+        "cv_roc_auc_mean": 0.9872,
+        "split_strategy": "stratified_group_80_20_by_text_fingerprint",
+        "cv_strategy": "3-fold StratifiedGroupKFold",
+        "train_samples": 32345,
+        "test_samples": 8087
       }
     }
   ],
-  "trained_at": "2026-12-07T18:21:02.161186+00:00"
+  "trained_at": "2026-12-07T19:15:16.985664+00:00"
 }

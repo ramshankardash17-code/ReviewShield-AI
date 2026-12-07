@@ -1,8 +1,9 @@
 """Application configuration loaded from environment variables."""
 
+import json
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -31,13 +32,24 @@ class Settings(BaseSettings):
     RISK_MODERATE_THRESHOLD: int = 60
     RISK_HIGH_THRESHOLD: int = 80
 
-    SEED_DEMO_DATA: bool = True
+    SEED_DEMO_DATA: bool = False
+    DEFAULT_LABEL_MAPPING: str = '{"CG": "Suspicious", "OR": "Likely Genuine"}'
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def label_mapping_dict(self) -> Dict[str, str]:
+        try:
+            data = json.loads(self.DEFAULT_LABEL_MAPPING)
+            if isinstance(data, dict):
+                return {str(k).upper(): str(v) for k, v in data.items()}
+        except json.JSONDecodeError:
+            pass
+        return {"CG": "Suspicious", "OR": "Likely Genuine"}
 
     @property
     def cors_origins_list(self) -> List[str]:

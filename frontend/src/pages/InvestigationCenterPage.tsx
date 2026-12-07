@@ -35,6 +35,7 @@ interface SignalsData {
     extreme_rating_pct?: number
     duplicate_review_count?: number
   }[]
+  reviewer_signals_available?: boolean
 }
 
 const STATUS_OPTIONS = ['New', 'Under Review', 'Escalated', 'Reviewed', 'Closed']
@@ -156,17 +157,25 @@ export default function InvestigationCenterPage() {
             Reviewer Activity Signals ({signalsQuery.data?.suspicious_reviewers.length || 0})
           </div>
           <div className="space-y-2 max-h-44 overflow-y-auto text-xs">
-            {(signalsQuery.data?.suspicious_reviewers || []).map((rv) => (
-              <div key={rv.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
-                <div className="flex justify-between font-medium">
-                  <span>{rv.external_reviewer_id}</span>
-                  <span className="text-amber-500">{rv.suspicious_review_count}/{rv.total_reviews} flagged</span>
+            {signalsQuery.data?.reviewer_signals_available === false ? (
+              <p className="text-slate-500">
+                Unavailable: current dataset has no <code>reviewer_id</code> or timestamp columns.
+              </p>
+            ) : (signalsQuery.data?.suspicious_reviewers || []).length === 0 ? (
+              <p className="text-slate-500">No elevated reviewer activity signals observed.</p>
+            ) : (
+              (signalsQuery.data?.suspicious_reviewers || []).map((rv) => (
+                <div key={rv.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                  <div className="flex justify-between font-medium">
+                    <span>{rv.external_reviewer_id}</span>
+                    <span className="text-amber-500">{rv.suspicious_review_count}/{rv.total_reviews} flagged</span>
+                  </div>
+                  <p className="text-slate-500 mt-0.5">
+                    Avg {rv.average_rating}★ · {rv.timing_pattern || 'Observed history'}
+                  </p>
                 </div>
-                <p className="text-slate-500 mt-0.5">
-                  Avg {rv.average_rating}★ · {rv.timing_pattern || 'Observed history'}
-                </p>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>
