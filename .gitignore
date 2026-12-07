@@ -1,0 +1,38 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node & Frontend Build
+frontend/node_modules/
+frontend/dist/
+
+# Environment & Secrets
+.env
+backend/.env
+frontend/.env
+
+# Local Databases, Temp Files & Logs
+*.db
+*.sqlite3
+*.log
+logs/
+tmp/
+uploads/
+
+# Large / Private Datasets (keep sample dataset tracked)
+datasets/raw/*
+!datasets/raw/.gitkeep
+datasets/private/*
+
+# Keep trained baseline model metadata/artifacts tracked or reproducible via scripts/train_models.py
+ml_artifacts/*.tmp
+
+# OS / IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

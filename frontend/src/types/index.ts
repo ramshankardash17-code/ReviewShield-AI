@@ -1,0 +1,213 @@
+export interface HealthStatus {
+  status: string;
+  service: string;
+  environment: string;
+  database_backend: string;
+  model_available: boolean;
+  groq_configured: boolean;
+}
+
+export interface DashboardSummary {
+  is_sample_only: boolean;
+  available_sources: string[];
+  available_categories: string[];
+  kpis: {
+    total_reviews: number;
+    likely_genuine_reviews: number;
+    suspicious_reviews: number;
+    high_risk_reviews: number;
+    average_risk_score: number;
+    detection_rate: number;
+  };
+  class_distribution: { name: string; value: number }[];
+  sentiment_distribution: { sentiment: string; count: number }[];
+  risk_distribution: { bucket: string; count: number }[];
+  category_analysis: {
+    category: string;
+    total: number;
+    suspicious: number;
+    genuine: number;
+    avg_risk: number;
+  }[];
+  recent_suspicious_reviews: ReviewRow[];
+  recent_investigations: {
+    id: number;
+    title: string;
+    status: string;
+    priority: string;
+    updated_at: string;
+  }[];
+}
+
+export interface TrendPoint {
+  date: string;
+  total: number;
+  suspicious: number;
+  genuine: number;
+  avg_risk_score: number;
+  positive: number;
+  neutral: number;
+  negative: number;
+}
+
+export interface FactorItem {
+  factor: string;
+  detail: string;
+  impact: number;
+}
+
+export interface LimeToken {
+  token: string;
+  weight: number;
+  direction: string;
+}
+
+export interface FeatureContribution {
+  feature: string;
+  contribution: number;
+  direction: string;
+}
+
+export interface SimilarityMatch {
+  similar_review_id: number;
+  external_review_id?: string;
+  similarity_score: number;
+  method: string;
+  excerpt: string;
+}
+
+export interface ReviewRow {
+  id: number;
+  external_review_id: string;
+  reviewer_id?: string | null;
+  product_id?: string | null;
+  product_name: string;
+  category: string;
+  review_text: string;
+  rating: number;
+  review_date: string;
+  verified_purchase?: boolean;
+  helpful_votes?: number;
+  sentiment: string;
+  sentiment_score?: number;
+  prediction: string;
+  risk_score: number;
+  model_probability?: number | null;
+  model_version?: string;
+  explanation_summary?: string | null;
+  investigation_status?: string;
+  dataset_source?: string;
+  is_sample?: boolean;
+}
+
+export interface ReviewDetail extends ReviewRow {
+  processed_text?: string;
+  confidence_level?: string;
+  risk_band?: string;
+  text_indicators?: Record<string, number>;
+  explanation_details?: {
+    summary?: string;
+    risk_band?: { band: string; range: string };
+    risk_increasing_factors?: FactorItem[];
+    risk_decreasing_factors?: FactorItem[];
+    recommended_next_steps?: string[];
+    what_model_cannot_determine?: string;
+    feature_contributions?: FeatureContribution[];
+    lime_tokens?: LimeToken[];
+    similarity_matches?: SimilarityMatch[];
+  };
+  similarity_matches?: SimilarityMatch[];
+  reviewer_behaviour?: Record<string, any> | null;
+  investigations?: {
+    id: number;
+    title: string;
+    status: string;
+    priority: string;
+  }[];
+}
+
+export interface BatchSummary {
+  batch_id: number;
+  filename: string;
+  dataset_name: string;
+  total_rows: number;
+  processed_rows: number;
+  failed_rows: number;
+  duplicate_rows: number;
+  suspicious_count: number;
+  status: string;
+  error_details?: { row: number; reason: string }[];
+  created_at: string;
+}
+
+export interface InvestigationItem {
+  id: number;
+  title: string;
+  description?: string | null;
+  status: string;
+  priority: string;
+  human_decision?: string | null;
+  created_at: string;
+  updated_at: string;
+  review_count: number;
+  reviews: {
+    id: number;
+    external_review_id: string;
+    product_name: string;
+    reviewer_id?: string | null;
+    rating: number;
+    prediction: string;
+    risk_score: number;
+    review_text: string;
+  }[];
+  notes: { id: number; note: string; created_at: string }[];
+}
+
+export interface ReviewerSummary {
+  id: number;
+  external_reviewer_id: string;
+  total_reviews: number;
+  average_rating: number;
+  average_review_length: number;
+  suspicious_review_count: number;
+  behaviour_features: Record<string, any>;
+  risk_profile: string;
+  dataset_source: string;
+  is_sample: boolean;
+}
+
+export interface NetworkData {
+  nodes: {
+    id: string;
+    node_type: 'reviewer' | 'review' | 'product';
+    label: string;
+    degree: number;
+    degree_centrality: number;
+    community_id: number;
+    risk_score?: number | null;
+    prediction?: string | null;
+    snippet?: string | null;
+    category?: string | null;
+  }[];
+  edges: {
+    source: string;
+    target: string;
+    relationship: string;
+    weight: number;
+    method?: string | null;
+  }[];
+  metrics: {
+    node_count: number;
+    edge_count: number;
+    connected_components: number;
+    community_count: number;
+    similarity_edge_count: number;
+    top_central_nodes: {
+      id: string;
+      label: string;
+      node_type: string;
+      degree: number;
+      degree_centrality: number;
+    }[];
+  };
+}
