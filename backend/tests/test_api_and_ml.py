@@ -145,11 +145,14 @@ def test_csv_bulk_upload_preserves_duplicates_and_limitations(client: TestClient
     assert batch["failed_rows"] == 1
     assert batch["duplicate_rows"] == 1
 
-    # Verify dataset limitation guards for dataset without reviewer_id/product_id/review_date
+    # Verify Category-Review-Similarity graph works without fabricating reviewer_id/product_id
     net_resp = client.get(f"/api/v1/network?dataset_id={ds_id}")
     assert net_resp.status_code == 200
-    assert net_resp.json()["available"] is False
-    assert "reviewer_id" in net_resp.json()["required_columns"]
+    net = net_resp.json()
+    assert net["available"] is True
+    assert net["graph_mode"] == "category_similarity"
+    assert net["metrics"]["similarity_edge_count"] >= 1
+    assert all(n["node_type"] in {"category", "review"} for n in net["nodes"])
 
     rev_behav = client.get(f"/api/v1/reviewers?dataset_id={ds_id}")
     assert rev_behav.status_code == 200

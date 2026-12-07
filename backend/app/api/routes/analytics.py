@@ -1,5 +1,6 @@
 """Network graph, AI assistant, PDF/CSV report generation, and ML model metadata endpoints."""
 
+from collections import defaultdict
 import json
 from pathlib import Path
 from typing import Optional
@@ -24,55 +25,70 @@ router = APIRouter(tags=["Network, Assistant, Reports & Models"])
 @router.get("/network")
 def get_network_graph(
     dataset_id: Optional[int] = Query(default=None),
-    limit: int = Query(default=80, ge=10, le=150),
-    min_similarity: float = Query(default=0.80, ge=0.5, le=1.0),
+    limit: int = Query(default=60, ge=10, le=120),
+    min_similarity: float = Query(default=0.75, ge=0.45, le=1.0),
     db: Session = Depends(get_db),
 ):
     """
-    Build NetworkX reviewer-review-product graph ONLY when real reviewer_id and product_id exist.
-    Never fabricates network edges for datasets lacking entity identifiers.
+    Build NetworkX graph strictly from stored records:
+    - Full Reviewer-Review-Product graph when reviewer_id and product_id exist.
+    - Category-Review-Similarity graph using real product_category and TF-IDF similarity
+      when reviewer_id or product_id are absent (never fabricates entities).
     """
     if dataset_id is None:
         ds = db.query(Dataset).order_by(Dataset.is_sample.asc(), Dataset.id.desc()).first()
         dataset_id = ds.id if ds else None
 
-    if dataset_id is not None:
-        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
-        if ds and (not ds.has_reviewer_ids or not ds.has_product_ids):
-            return {
-                "available": False,
-                "reason": (
-                    f"Dataset '{ds.name}' does not contain reviewer_id or product_id columns. "
-                    "Reviewer-product relationship graphs cannot be generated without fabricating entities."
-                ),
-                "required_columns": ["reviewer_id", "product_id"],
-                "nodes": [],
-                "edges": [],
-                "metrics": {
-                    "node_count": 0,
-                    "edge_count": 0,
-                    "connected_components": 0,
-                    "community_count": 0,
-                    "similarity_edge_count": 0,
-                    "top_central_nodes": [],
-                },
-            }
+    ds_obj = db.query(Dataset).filter(Dataset.id == dataset_id).first() if dataset_id is not None else None
+    has_entities = bool(ds_obj and ds_obj.has_reviewer_ids and ds_obj.has_product_ids)
+    graph_mode = "full_entity" if has_entities else "category_similarity"
 
-    query = db.query(Review).options(joinedload(Review.product), joinedload(Review.reviewer))
+    base_q = db.query(Review).options(joinedload(Review.product), joinedload(Review.reviewer))
     if dataset_id is not None:
-        query = query.filter(Review.dataset_id == dataset_id)
+        base_q = base_q.filter(Review.dataset_id == dataset_id)
 
-    reviews = (
-        query.filter(Review.product_id.isnot(None))
-        .order_by(Review.risk_score.desc(), Review.id.desc())
-        .limit(limit)
-        .all()
-    )
+    if has_entities:
+        reviews = (
+            base_q.filter(Review.product_id.isnot(None))
+            .order_by(Review.risk_score.desc(), Review.id.desc())
+            .limit(limit)
+            .all()
+        )
+    else:
+        # Prioritize preserved duplicate groups + highest-risk reviews so similarity clusters are visible
+        dup_groups = (
+            db.query(Review.duplicate_group_id)
+            .filter(
+                *([Review.dataset_id == dataset_id] if dataset_id is not None else []),
+                Review.is_duplicate.is_(True),
+                Review.duplicate_group_id.isnot(None),
+            )
+            .distinct()
+            .limit(20)
+            .all()
+        )
+        dup_group_ids = [g[0] for g in dup_groups if g[0]]
+        dup_reviews = (
+            base_q.filter(Review.duplicate_group_id.in_(dup_group_ids)).limit(limit // 2).all()
+            if dup_group_ids
+            else []
+        )
+        seen_ids = {r.id for r in dup_reviews}
+        remaining_slots = max(0, limit - len(dup_reviews))
+        top_risk = (
+            base_q.filter(Review.id.notin_(seen_ids) if seen_ids else True)
+            .order_by(Review.risk_score.desc(), Review.id.asc())
+            .limit(remaining_slots)
+            .all()
+        )
+        reviews = dup_reviews + top_risk
+
     if not reviews:
         return {
             "available": False,
-            "reason": "No stored reviews contain product_id and reviewer_id metadata for network construction.",
-            "required_columns": ["reviewer_id", "product_id"],
+            "graph_mode": graph_mode,
+            "reason": "No review records found to construct a network graph.",
+            "required_columns": [],
             "nodes": [],
             "edges": [],
             "metrics": {
@@ -90,12 +106,13 @@ def get_network_graph(
             "id": r.id,
             "external_review_id": r.external_review_id,
             "product_id": r.product_id,
-            "product_name": r.product.product_name if r.product else "Unknown",
+            "product_name": r.product.product_name if r.product else None,
             "category": r.product_category,
             "reviewer_id": r.reviewer_id,
             "external_reviewer_id": r.reviewer.external_reviewer_id if r.reviewer else None,
             "risk_score": r.risk_score,
             "prediction": r.prediction,
+            "original_label": r.original_label,
             "rating": r.rating,
             "review_text": r.review_text,
         }
@@ -111,6 +128,25 @@ def get_network_graph(
         }
         for s in db.query(ReviewSimilarity).filter(ReviewSimilarity.similarity_score >= min_similarity).all()
     ]
+
+    # Add edges for preserved duplicate_group_id pairs in the sampled subgraph
+    by_dup_grp = defaultdict(list)
+    for r in reviews:
+        if r.duplicate_group_id:
+            by_dup_grp[r.duplicate_group_id].append(r.id)
+    for grp_ids in by_dup_grp.values():
+        if len(grp_ids) > 1:
+            for i in range(len(grp_ids)):
+                for j in range(i + 1, len(grp_ids)):
+                    stored_edges.append(
+                        {
+                            "review_id": grp_ids[i],
+                            "similar_review_id": grp_ids[j],
+                            "similarity_score": 1.0,
+                            "method": "normalized_duplicate",
+                        }
+                    )
+
     computed_edges = compute_pairwise_similarity_edges(
         [(r.id, r.review_text) for r in reviews],
         threshold=min_similarity,
@@ -124,10 +160,15 @@ def get_network_graph(
             stored_edges.append(e)
             seen_pairs.add(pair)
 
-    net = build_review_network(review_dicts, stored_edges, max_reviews=limit)
+    net = build_review_network(review_dicts, stored_edges, max_reviews=limit, graph_mode=graph_mode)
     net["available"] = True
-    net["reason"] = None
-    net["required_columns"] = []
+    net["dataset_name"] = ds_obj.name if ds_obj else "All Datasets"
+    net["reason"] = (
+        None
+        if has_entities
+        else "Showing Category–Review–Similarity graph using real product_category and TF-IDF text similarity (no reviewer_id or product_id fabricated)."
+    )
+    net["required_columns"] = [] if has_entities else ["reviewer_id", "product_id"]
     return net
 
 

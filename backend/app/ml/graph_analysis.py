@@ -10,11 +10,12 @@ def build_review_network(
     reviews: List[Dict[str, Any]],
     similarity_edges: List[Dict[str, Any]],
     max_reviews: int = 120,
+    graph_mode: str = "full_entity",
 ) -> Dict[str, Any]:
     """
-    Build a NetworkX graph connecting Reviewers -> Reviews -> Products,
-    plus stored similarity edges between Reviews.
-    Every edge corresponds strictly to stored records or stored similarity pairs.
+    Build a NetworkX graph from stored records only:
+    - 'full_entity': Reviewers -> Reviews -> Products + SIMILAR_TO edges
+    - 'category_similarity': Categories <- Reviews + SIMILAR_TO edges (never fabricates reviewer_id/product_id)
     """
     G = nx.Graph()
     subset = reviews[:max_reviews]
@@ -22,37 +23,51 @@ def build_review_network(
 
     for r in subset:
         rev_node = f"review:{r['id']}"
-        prod_node = f"product:{r['product_id']}"
         G.add_node(
             rev_node,
             node_type="review",
             label=r.get("external_review_id") or f"REV-{r['id']}",
             risk_score=float(r.get("risk_score", 0.0)),
             prediction=r.get("prediction", "Likely Genuine"),
+            original_label=r.get("original_label"),
             rating=float(r.get("rating", 0.0)),
-            snippet=(r.get("review_text") or "")[:90],
-        )
-        G.add_node(
-            prod_node,
-            node_type="product",
-            label=r.get("product_name") or f"Product #{r['product_id']}",
             category=r.get("category", "General"),
+            snippet=(r.get("review_text") or "")[:110],
         )
-        G.add_edge(rev_node, prod_node, relationship="BELONGS_TO", weight=1.0)
 
-        if r.get("reviewer_id") is not None:
-            rv_node = f"reviewer:{r['reviewer_id']}"
+        if graph_mode == "full_entity" and r.get("product_id") is not None:
+            prod_node = f"product:{r['product_id']}"
             G.add_node(
-                rv_node,
-                node_type="reviewer",
-                label=r.get("external_reviewer_id") or f"Reviewer #{r['reviewer_id']}",
+                prod_node,
+                node_type="product",
+                label=r.get("product_name") or f"Product #{r['product_id']}",
+                category=r.get("category", "General"),
             )
-            G.add_edge(rv_node, rev_node, relationship="POSTED", weight=1.0)
+            G.add_edge(rev_node, prod_node, relationship="BELONGS_TO", weight=1.0)
+
+            if r.get("reviewer_id") is not None:
+                rv_node = f"reviewer:{r['reviewer_id']}"
+                G.add_node(
+                    rv_node,
+                    node_type="reviewer",
+                    label=r.get("external_reviewer_id") or f"Reviewer #{r['reviewer_id']}",
+                )
+                G.add_edge(rv_node, rev_node, relationship="POSTED", weight=1.0)
+        else:
+            cat_name = str(r.get("category") or "General")
+            cat_node = f"category:{cat_name}"
+            G.add_node(
+                cat_node,
+                node_type="category",
+                label=cat_name,
+                category=cat_name,
+            )
+            G.add_edge(rev_node, cat_node, relationship="IN_CATEGORY", weight=1.0)
 
     for edge in similarity_edges:
         src_id = edge["review_id"]
         tgt_id = edge["similar_review_id"]
-        if src_id in included_review_ids and tgt_id in included_review_ids:
+        if src_id in included_review_ids and tgt_id in included_review_ids and src_id != tgt_id:
             G.add_edge(
                 f"review:{src_id}",
                 f"review:{tgt_id}",
@@ -63,6 +78,7 @@ def build_review_network(
 
     if G.number_of_nodes() == 0:
         return {
+            "graph_mode": graph_mode,
             "nodes": [],
             "edges": [],
             "metrics": {
@@ -79,7 +95,6 @@ def build_review_network(
     components = list(nx.connected_components(G))
 
     community_map: Dict[str, int] = {}
-    community_count = 0
     if G.number_of_edges() > 0 and G.number_of_nodes() >= 3:
         try:
             comms = list(nx_community.greedy_modularity_communities(G))
@@ -104,6 +119,7 @@ def build_review_network(
                 "community_id": community_map.get(node_id, 1),
                 "risk_score": attrs.get("risk_score"),
                 "prediction": attrs.get("prediction"),
+                "original_label": attrs.get("original_label"),
                 "snippet": attrs.get("snippet"),
                 "category": attrs.get("category"),
             }
@@ -128,6 +144,7 @@ def build_review_network(
     top_central = sorted(nodes_out, key=lambda n: n["degree_centrality"], reverse=True)[:8]
 
     return {
+        "graph_mode": graph_mode,
         "nodes": nodes_out,
         "edges": edges_out,
         "metrics": {

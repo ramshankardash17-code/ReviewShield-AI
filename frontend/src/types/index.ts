@@ -235,17 +235,20 @@ export interface ReviewerSummary {
 
 export interface NetworkData {
   available: boolean
+  graph_mode?: 'full_entity' | 'category_similarity'
+  dataset_name?: string
   reason?: string | null
   required_columns: string[]
   nodes: {
     id: string
-    node_type: 'reviewer' | 'review' | 'product'
+    node_type: 'reviewer' | 'review' | 'product' | 'category'
     label: string
     degree: number
     degree_centrality: number
     community_id: number
     risk_score?: number | null
     prediction?: string | null
+    original_label?: string | null
     snippet?: string | null
     category?: string | null
   }[]
